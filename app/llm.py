@@ -175,6 +175,36 @@ async def _chat(messages: list[dict], vision: bool = False, quiet: bool = False)
         return None
 
 
+# Калибровка по самому каналу: примеры вышедших постов и отказов людей.
+# Обновляется раз в 6 часов — стабильный текст промпта дешевле (кэш DeepSeek).
+_EXAMPLES_TTL = 6 * 3600
+_examples: dict = {"at": 0.0, "prompt": "", "ok": 0, "bad": 0}
+
+
+async def _examples_block(force: bool = False) -> str:
+    if not force and time.monotonic() - _examples["at"] < _EXAMPLES_TTL and _examples["at"]:
+        return _examples["prompt"]
+    try:
+        from app.database import get_moderation_examples
+        ok, bad = await get_moderation_examples()
+    except Exception:
+        logger.exception("Не удалось загрузить примеры для ИИ")
+        return _examples["prompt"]
+    parts = []
+    if ok:
+        parts.append("ТАК ВЫГЛЯДЯТ ПОСТЫ, КОТОРЫЕ УЖЕ ВЫШЛИ В КАНАЛЕ (это норма — похожие посты одобряй):\n"
+                     + "\n".join(f"- {t}" for t in ok))
+    if bad:
+        parts.append("Посты, которые отклонили модераторы-люди (отклоняй только ПОХОЖИЕ по сути нарушения):\n"
+                     + "\n".join(f"- {t} → {r or 'без причины'}" for t, r in bad))
+    _examples.update(at=time.monotonic(), prompt="\n\n".join(parts), ok=len(ok), bad=len(bad))
+    return _examples["prompt"]
+
+
+def examples_stats() -> tuple[int, int]:
+    return _examples["ok"], _examples["bad"]
+
+
 async def moderate(text: str, ocr_text: str = "", has_photo: bool = False) -> Optional[tuple[str, str]]:
     """('ok'|'reject'|'unsure', причина) или None, если ИИ выключен/недоступен."""
     if not enabled():
@@ -185,7 +215,9 @@ async def moderate(text: str, ocr_text: str = "", has_photo: bool = False) -> Op
     if has_photo:
         user += ("\n\n(К посту приложено фото — его проверяют отдельно. Короткая подпись к фото "
                  "вроде «кто это?» — это нормально.)")
-    content = await _chat([{"role": "system", "content": SYSTEM_PROMPT},
+    examples = await _examples_block()
+    system = SYSTEM_PROMPT + ("\n\n" + examples if examples else "")
+    content = await _chat([{"role": "system", "content": system},
                            {"role": "user", "content": user}])
     result = _parse(content) if content else None
     if content and not result:

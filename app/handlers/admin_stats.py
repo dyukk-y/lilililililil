@@ -39,6 +39,8 @@ async def ai_check(msg: Message):
     wait = await msg.answer("⏳ Проверяю ИИ…")
     ok, info = await llm.ping()
     v_ok, v_info = await llm.detect_vision() if ok else (False, "не проверялось")
+    await llm._examples_block(force=True)
+    ex_ok, ex_bad = llm.examples_stats()
     photo_line = (f"✅ Фото: {h(v_info)} — ИИ проверяет и сами фото\n" if v_ok
                   else f"ℹ️ Фото: {h(v_info)} — проверяют NudeNet и текст на фото\n")
     await msg.bot.edit_message_text(
@@ -46,7 +48,8 @@ async def ai_check(msg: Message):
         text=f"{'✅' if ok else '❌'} <b>ИИ-модератор:</b> {h(info)}\n\n"
         f"Адрес: <code>{h(config.LLM_API_URL or '—')}</code>\n"
         f"Модель: <code>{h(config.LLM_MODEL)}</code>\n"
-        + photo_line +
+        + photo_line
+        + f"Калибровка по каналу: {ex_ok} вышедших постов, {ex_bad} отказов модераторов\n" +
         f"Проверка постов: {'вкл' if get_setting('LLM_MODERATION') else 'выкл'} "
         "(⚙️ Настройки → 🤖 Автопилот)",
         parse_mode="HTML",

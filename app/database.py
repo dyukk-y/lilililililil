@@ -2513,3 +2513,38 @@ async def reopen_rejected_post(post_id: int) -> bool:
             (post_id,))
         await db.commit()
         return cur.rowcount == 1
+
+
+async def get_moderation_examples(ok_limit: int = 30, bad_limit: int = 12) -> tuple[list[str], list[tuple[str, str]]]:
+    """Примеры для калибровки ИИ: последние посты, которые ВЫШЛИ в канал, и
+    посты, которые отклонили модераторы-люди (с причиной)."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT text FROM posts WHERE status='published' AND TRIM(COALESCE(text,''))!='' "
+            "ORDER BY id DESC LIMIT ?", (ok_limit * 3,))
+        ok_rows = [r[0] for r in await cur.fetchall()]
+        cur = await db.execute(
+            "SELECT text, reject_reason FROM posts WHERE status='rejected' AND COALESCE(moderator_id,0)>0 "
+            "AND TRIM(COALESCE(text,''))!='' ORDER BY id DESC LIMIT ?", (bad_limit * 3,))
+        bad_rows = [(r[0], r[1] or "") for r in await cur.fetchall()]
+
+    def norm(t: str) -> str:
+        return " ".join((t or "").split())[:160]
+
+    ok, seen = [], set()
+    for t in ok_rows:
+        n = norm(t)
+        if n.lower() not in seen:
+            seen.add(n.lower())
+            ok.append(n)
+        if len(ok) >= ok_limit:
+            break
+    bad = []
+    for t, reason in bad_rows:
+        n = norm(t)
+        if n.lower() not in seen:
+            seen.add(n.lower())
+            bad.append((n, " ".join(reason.split())[:100]))
+        if len(bad) >= bad_limit:
+            break
+    return ok, bad

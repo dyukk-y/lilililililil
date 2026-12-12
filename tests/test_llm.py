@@ -368,3 +368,27 @@ async def test_recheck_restores_wrongly_rejected(app_ready, fake, ai):
     assert len([c for c in fake.of("SendMessage") if int(c.chat_id) == 9722]) == before
     report = fake.of("EditMessageText")[-1].text
     assert "Перепроверка" in report and f"#{good}" in report
+
+
+async def test_ai_prompt_is_calibrated_by_channel_posts(app_ready, fake, ai):
+    """ИИ получает примеры вышедших в канал постов и отказов модераторов."""
+    import aiosqlite
+    from app import llm
+    from app.config import DB_NAME
+    from app.database import create_post
+    from tests.conftest import ADMIN_ID
+    pub = await create_post(9730, "👩 кто катался вчера на горке в красной куртке", None)
+    rej = await create_post(9731, "🧑 этот лох опять всех достал", None)
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE posts SET status='published', moderator_id=0 WHERE id=?", (pub,))
+        await db.execute("UPDATE posts SET status='rejected', moderator_id=?, reject_reason='оскорбление' WHERE id=?",
+                         (ADMIN_ID, rej))
+        await db.commit()
+    await llm._examples_block(force=True)
+    ai["answer"] = '{"verdict": "ok", "rule": "", "reason": ""}'
+    await _route(9732, "👩 кто знает девушку из парка вчера вечером")
+    system = ai["calls"][-1][0]["content"]
+    assert "кто катался вчера на горке" in system
+    assert "этот лох опять всех достал → оскорбление" in system
+    ok, bad = llm.examples_stats()
+    assert ok >= 1 and bad >= 1

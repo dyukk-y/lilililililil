@@ -18,7 +18,7 @@ def ai(monkeypatch):
     monkeypatch.setattr(ai_learning, "predict", lambda text: None)
     holder = {"answer": None, "calls": []}
 
-    async def fake_chat(messages, vision=False):
+    async def fake_chat(messages, vision=False, quiet=False):
         holder["calls"].append(messages)
         if vision:
             return holder.get("vision")
@@ -167,3 +167,72 @@ async def test_vision_ping(app_ready, fake, photo_env):
     photo_env["vision"] = None  # модель ответила ошибкой — например, не принимает фото
     ok, info = await llm.ping_vision()
     assert ok is False and "не принимает" in info
+
+
+
+async def test_startup_check_enables_vision_automatically(app_ready, fake, ai, monkeypatch):
+    from app import config, llm
+    monkeypatch.setattr(config, "LLM_VISION_MODEL", "")
+    monkeypatch.setattr(config, "LLM_VISION_URL", config.LLM_API_URL)
+    monkeypatch.setattr(config, "LLM_VISION_KEY", config.LLM_API_KEY)
+    monkeypatch.setattr(llm, "_auto_vision_model", None)
+    ai["answer"] = '{"verdict": "ok", "reason": ""}'
+    ai["vision"] = '{"verdict": "ok", "reason": ""}'
+    report = await llm.startup_check()
+    assert "включена автоматически" in report and llm.vision_enabled()
+
+    ai["vision"] = None  # модель фото не принимает
+    monkeypatch.setattr(llm, "_auto_vision_model", None)
+    report = await llm.startup_check()
+    assert "не принимает фото" in report and not llm.vision_enabled()
+
+
+async def test_startup_check_reports_dead_ai(app_ready, fake, ai):
+    from app import llm
+    ai["answer"] = None
+    report = await llm.startup_check()
+    assert report.startswith("❌")
+
+
+async def test_daily_limit(monkeypatch):
+    from app import llm
+    from app.runtime_settings import SETTINGS
+    monkeypatch.setitem(SETTINGS, "LLM_DAILY_LIMIT", 2)
+    monkeypatch.setitem(llm._usage, "day", "")
+    assert llm._take_quota() and llm._take_quota()
+    assert not llm._take_quota()
+
+
+async def test_http_402_alerts_admins(app_ready, fake, monkeypatch):
+    """Настоящий HTTP-запрос: сервер отвечает 402 — админы узнают про баланс."""
+    from aiohttp import web
+    from app import alerts, config, llm
+    from app.runtime_settings import SETTINGS
+
+    async def handler(request):
+        assert request.headers["Authorization"] == "Bearer sk-test"
+        return web.json_response({"error": {"message": "Insufficient Balance"}}, status=402)
+
+    app = web.Application()
+    app.router.add_post("/v1/chat/completions", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    try:
+        monkeypatch.setattr(config, "LLM_API_URL", f"http://127.0.0.1:{port}/v1")
+        monkeypatch.setattr(config, "LLM_API_KEY", "sk-test")
+        monkeypatch.setitem(SETTINGS, "LLM_MODERATION", 1)
+        monkeypatch.setitem(llm._down_until, "text", 0.0)
+        sent = []
+
+        async def fake_notify(text, key=None, cooldown=0):
+            sent.append(text)
+            return True
+
+        monkeypatch.setattr(alerts, "notify_admins", fake_notify)
+        assert await llm.moderate("🧑 кто знает парня") is None
+        assert sent and "баланс" in sent[-1]
+    finally:
+        await runner.cleanup()

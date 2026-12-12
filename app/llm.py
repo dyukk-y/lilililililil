@@ -26,6 +26,10 @@ logger = logging.getLogger(__name__)
 _sem = asyncio.Semaphore(2)          # не больше 2 запросов одновременно
 _down_until = {"text": 0.0, "vision": 0.0}  # после сбоя не дёргаем API минуту
 _DOWN_PAUSE = 60
+# Модель для фото, найденная автоматически при запуске (см. startup_check):
+# если LLM_VISION_MODEL не задана, бот пробует, принимает ли фото основная модель.
+_auto_vision_model: Optional[str] = None
+_usage = {"day": "", "count": 0}     # счётчик запросов за сутки (лимит LLM_DAILY_LIMIT)
 
 SYSTEM_PROMPT = """Ты — модератор анонимного Telegram-канала небольшого посёлка. В канал
 присылают посты о людях: «кто знает этого парня», «расскажите про девушку»,
@@ -88,16 +92,52 @@ def _parse(content: str) -> Optional[tuple[str, str]]:
     return verdict, reason
 
 
+def vision_model() -> Optional[str]:
+    return config.LLM_VISION_MODEL or _auto_vision_model
+
+
 def vision_enabled() -> bool:
-    return bool(config.LLM_VISION_MODEL and config.LLM_VISION_URL and config.LLM_VISION_KEY
+    return bool(vision_model() and config.LLM_VISION_URL and config.LLM_VISION_KEY
                 and get_setting("LLM_MODERATION"))
 
 
-async def _chat(messages: list[dict], vision: bool = False) -> Optional[str]:
+def _take_quota() -> bool:
+    """Дневной лимит запросов — защита баланса от неожиданного наплыва."""
+    from datetime import date
+    today = date.today().isoformat()
+    if _usage["day"] != today:
+        _usage["day"], _usage["count"] = today, 0
+    if _usage["count"] >= int(get_setting("LLM_DAILY_LIMIT")):
+        return False
+    _usage["count"] += 1
+    return True
+
+
+_HTTP_HINTS = {
+    401: "неверный ключ LLM_API_KEY",
+    402: "закончился баланс — пополните счёт",
+    429: "слишком много запросов",
+}
+
+
+async def _alert(text: str, key: str) -> None:
+    try:
+        from app.alerts import notify_admins
+        await notify_admins(f"🤖 <b>ИИ-модератор:</b> {text}\nПока он недоступен, посты проверяются по правилам.",
+                            key=key, cooldown=6 * 3600)
+    except Exception:
+        pass
+
+
+async def _chat(messages: list[dict], vision: bool = False, quiet: bool = False) -> Optional[str]:
+    """quiet — пробный запрос (проверка фото при запуске): без оповещений."""
     kind = "vision" if vision else "text"
     if time.monotonic() < _down_until[kind]:
         return None
-    base, key, model = ((config.LLM_VISION_URL, config.LLM_VISION_KEY, config.LLM_VISION_MODEL) if vision
+    if not _take_quota():
+        await _alert(f"достигнут дневной лимит запросов ({get_setting('LLM_DAILY_LIMIT')}).", "llm_quota")
+        return None
+    base, key, model = ((config.LLM_VISION_URL, config.LLM_VISION_KEY, vision_model()) if vision
                         else (config.LLM_API_URL, config.LLM_API_KEY, config.LLM_MODEL))
     url = base.rstrip("/") + "/chat/completions"
     body = {"model": model, "messages": messages, "temperature": 0, "stream": False}
@@ -110,6 +150,8 @@ async def _chat(messages: list[dict], vision: bool = False) -> Optional[str]:
                     if resp.status != 200:
                         logger.warning("ИИ ответил %s: %s", resp.status, (await resp.text())[:300])
                         _down_until[kind] = time.monotonic() + _DOWN_PAUSE
+                        if not quiet and resp.status in _HTTP_HINTS:
+                            await _alert(_HTTP_HINTS[resp.status], f"llm_http_{resp.status}")
                         return None
                     data = await resp.json(content_type=None)
         return data["choices"][0]["message"]["content"]
@@ -147,7 +189,7 @@ def _shrink_jpeg(data: bytes, side: int = 768) -> bytes:
     return out.getvalue()
 
 
-async def moderate_photo(image: bytes, caption: str = "") -> Optional[tuple[str, str]]:
+async def moderate_photo(image: bytes, caption: str = "", quiet: bool = False) -> Optional[tuple[str, str]]:
     """Проверка самого фото vision-моделью. None — выключено/недоступно."""
     if not vision_enabled():
         return None
@@ -164,7 +206,7 @@ async def moderate_photo(image: bytes, caption: str = "") -> Optional[tuple[str,
             {"type": "text", "text": f"Подпись к фото:\n{caption or '(нет)'}"},
             {"type": "image_url", "image_url": {"url": url}},
         ]},
-    ], vision=True)
+    ], vision=True, quiet=quiet)
     result = _parse(content) if content else None
     if content and not result:
         logger.warning("Не удалось разобрать ответ ИИ по фото: %r", content[:300])
@@ -195,7 +237,33 @@ async def ping_vision() -> tuple[bool, str]:
     buf = io.BytesIO()
     Image.new("RGB", (64, 64), "white").save(buf, "PNG")
     _down_until["vision"] = 0.0
-    result = await moderate_photo(buf.getvalue(), "проверка")
+    result = await moderate_photo(buf.getvalue(), "проверка", quiet=True)
     if result is None:
         return False, "модель не принимает фото или не отвечает (см. логи)"
     return True, "фото принимает"
+
+
+async def startup_check() -> Optional[str]:
+    """При запуске: работает ли ИИ и умеет ли основная модель смотреть фото.
+    Если умеет, а отдельная модель для фото не задана, проверка фото
+    включается сама. Возвращает текст отчёта для админов (None — ИИ не
+    настроен)."""
+    global _auto_vision_model
+    if not is_configured():
+        return None
+    ok, info = await ping()
+    if not ok:
+        return f"❌ <b>ИИ-модератор не отвечает:</b> {info}. Посты проверяются по правилам."
+    lines = [f"✅ <b>ИИ-модератор DeepSeek</b> {info}."]
+    if config.LLM_VISION_MODEL:
+        v_ok, v_info = await ping_vision()
+        lines.append(f"{'✅' if v_ok else '❌'} Фото ({config.LLM_VISION_MODEL}): {v_info}.")
+    elif config.LLM_VISION_URL == config.LLM_API_URL and config.LLM_VISION_KEY == config.LLM_API_KEY:
+        _auto_vision_model = config.LLM_MODEL
+        v_ok, _ = await ping_vision()
+        if v_ok:
+            lines.append("✅ Модель принимает фото — проверка фото ИИ включена автоматически.")
+        else:
+            _auto_vision_model = None
+            lines.append("ℹ️ Модель не принимает фото — фото проверяются NudeNet и по тексту на фото.")
+    return "\n".join(lines)

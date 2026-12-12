@@ -105,6 +105,18 @@ async def _set_commands() -> None:
         logger.warning("Не удалось установить меню команд", exc_info=True)
 
 
+async def _ai_startup_report() -> None:
+    """Проверка ИИ при запуске — в фоне, чтобы не задерживать старт."""
+    from app import alerts, llm
+    try:
+        report = await llm.startup_check()
+    except Exception:
+        logger.exception("Ошибка проверки ИИ при запуске")
+        return
+    if report:
+        await alerts.notify_admins(report, key="ai_startup", cooldown=600)
+
+
 async def main() -> None:
     logger.info("Запуск бота...")
     from app.config import ADMINS
@@ -175,6 +187,7 @@ async def main() -> None:
     await _set_commands()
     logger.info("Бот запущен и готов к работе")
     await alerts.notify_admins("✅ Бот запущен и работает.", key="startup", cooldown=600)
+    asyncio.create_task(_ai_startup_report(), name="ai_startup_report")
     if restored_from:
         await alerts.notify_admins(
             f"♻️ База была пустой — восстановлена автоматически из {restored_from}.", key="db_restored")

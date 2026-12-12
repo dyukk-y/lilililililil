@@ -224,7 +224,6 @@ async def admin_ai_stats(cb: CallbackQuery):
     )
 
     routed = stats["auto"] + stats["manual"]
-    reviewed = stats["approved"] + stats["rejected"]
     if model is None:
         model_line = "⏳ ещё не обучалась (обучение идёт в фоне каждые 30 мин)"
     elif model.ready:

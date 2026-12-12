@@ -78,3 +78,11 @@ async def test_user_start_sets_no_admin_menu(app_ready, fake):
     before = len(fake.of("SetMyCommands"))
     await app_ready.feed_update(bot, H.message_update(USER + 1, "/start"))
     assert len(fake.of("SetMyCommands")) == before
+
+
+async def test_command_during_draft_is_not_post_text(app_ready, fake):
+    uid = USER + 500
+    await app_ready.feed_update(bot, H.message_update(uid, "/start"))
+    await app_ready.feed_update(bot, H.callback_update(uid, "offer"))
+    await app_ready.feed_update(bot, H.message_update(uid, "/xyz"))
+    assert "похоже на команду" in fake.of("SendMessage")[-1].text

@@ -162,7 +162,7 @@ async def process_subscription_add(msg: Message, state: FSMContext):
                 or (username and sub["username"] == username)
                 or sub["url"] == url
             ):
-                return await msg.answer(f"❌ Канал уже есть в списке.")
+                return await msg.answer("❌ Канал уже есть в списке.")
         
         new_sub = {
             "type": "channel",
@@ -213,7 +213,7 @@ async def process_subscription_add(msg: Message, state: FSMContext):
                 or (username and sub["username"] == username)
                 or sub["url"] == url
             ):
-                return await msg.answer(f"❌ Группа уже есть в списке.")
+                return await msg.answer("❌ Группа уже есть в списке.")
         
         try:
             bot_member = await bot.get_chat_member(chat_id=group_id, user_id=bot.id)

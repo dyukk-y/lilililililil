@@ -691,7 +691,7 @@ async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
                     media_ok = False
                     media_reason = f"обнаружен потенциально запрещённый контент ({nsfw_class}, {nsfw_score:.2f})"
                     media_reject = "На фото запрещённый контент."
-        except Exception as e:
+        except Exception:
             logger.exception("Ошибка анализа медиа поста #%s", post_id)
             media_ok = False
             media_reason = "ошибка анализа фото"

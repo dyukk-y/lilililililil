@@ -97,6 +97,11 @@ async def get_post_content(msg: Message, state: FSMContext):
     if not msg.text:
         return await msg.answer("✍️ Пришлите текст поста — стикеры и голосовые не подойдут.",
                                 reply_markup=cancel_post_keyboard())
+    if msg.text.startswith("/"):
+        # Незнакомая команда посреди черновика — не текст поста.
+        return await msg.answer("⌨️ Это похоже на команду, а не на текст поста.\n"
+                                "Пришлите текст — или /cancel, чтобы выйти.",
+                                reply_markup=cancel_post_keyboard())
     await handle_draft(msg, state, msg.text)
 
 

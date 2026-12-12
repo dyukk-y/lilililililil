@@ -20,8 +20,8 @@ router = Router()
 
 HELP_TEXT = (
     "ℹ️ <b>Как пользоваться ботом</b>\n\n"
-    "✍️ <b>Предложить пост</b> — текст или фото с подписью. Перед отправкой "
-    "бот покажет предпросмотр.\n"
+    "✍️ <b>Предложить пост</b> — просто пришлите боту текст (можно с фото). "
+    "Перед отправкой бот покажет, как пост будет выглядеть.\n"
     "⚡ <b>Ускорить проверку</b> — кнопка под сообщением об отправке.\n"
     "📌 <b>Закрепить пост</b> — кнопка в уведомлении о публикации.\n"
     "🗑 <b>Удалить запись</b> и 🔎 <b>узнать автора</b> — в разделе «Помощь».\n\n"
@@ -49,14 +49,35 @@ async def help_command(msg: Message):
     await msg.answer(HELP_TEXT, parse_mode="HTML", reply_markup=main_menu())
 
 
+def _looks_like_post(msg: Message) -> bool:
+    if msg.photo:
+        return True
+    text = (msg.text or "").strip()
+    if not text or text.startswith("/"):
+        return False
+    return len([w for w in text.split() if any(ch.isalpha() for ch in w)]) >= 3
+
+
 @router.message(F.chat.type == "private", StateFilter(None))
-async def fallback_message(msg: Message):
-    """Сообщение вне сценария — раньше бот молчал, и казалось, что он
-    завис. Теперь подсказываем, что делать."""
+async def fallback_message(msg: Message, state: FSMContext):
+    """Сообщение вне сценария. Если это похоже на пост (фото или текст от
+    трёх слов) — сразу берём его в работу как черновик: пользователю не
+    нужно сначала искать кнопку. Ничего не уйдёт без нажатия «Отправить»
+    в предпросмотре. Иначе — короткая подсказка."""
     if msg.successful_payment:
         return
+    if _looks_like_post(msg):
+        from app.database import is_banned
+        from app.handlers import posting
+        if await is_banned(msg.from_user.id):
+            return await msg.answer("🚫 Вы заблокированы и не можете отправлять посты.")
+        if await posting._limit_reached(msg.from_user.id):
+            return await msg.answer(posting._limit_text(), reply_markup=main_menu())
+        await posting.start_post_draft(state)
+        return await posting.get_post_content(msg, state)
     await msg.answer(
-        "🤔 Не совсем понял. Чтобы предложить пост, нажмите «✍️ Предложить пост».",
+        "🤔 Не совсем понял. Чтобы предложить пост — просто пришлите его текст "
+        "сюда (можно с фото).",
         reply_markup=main_menu(),
     )
 

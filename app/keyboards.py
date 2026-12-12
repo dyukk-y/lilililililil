@@ -70,7 +70,7 @@ def rules_keyboard():
 
 def back_to_post_type():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="↩️ К выбору типа поста", callback_data="offer")]
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="menu")]
     ])
 
 def faq_keyboard():
@@ -546,9 +546,9 @@ def pin_hours_keyboard(post_id: int, prices: Dict[int, int]) -> InlineKeyboardMa
 
 def post_preview_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [btn("✅ Отправить", "post_send", style=SUCCESS)],
+        [btn("✅ Отправить на модерацию", "post_send", style=SUCCESS)],
         [btn("✏️ Изменить", "post_edit"),
-         btn("❌ Отмена", "post_cancel", style=DANGER)],
+         btn("🗑 Удалить", "post_cancel", style=DANGER)],
     ])
 
 
@@ -577,6 +577,6 @@ def reject_reasons_keyboard(post_id: int, prefix: str, cancel_callback: str) -> 
 
 def add_emoji_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [btn("🧑 Это парень", "addemoji_m", style=PRIMARY), btn("👩 Это девушка", "addemoji_f", style=PRIMARY)],
-        [InlineKeyboardButton(text="↩️ К выбору типа поста", callback_data="offer")],
+        [btn("🧑 Парень", "addemoji_m", style=PRIMARY), btn("👩 Девушка", "addemoji_f", style=PRIMARY)],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="menu")],
     ])

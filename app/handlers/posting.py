@@ -12,11 +12,12 @@ from app.keyboards import *
 from app.states import *
 from app.validators import *
 from app.services import *
-from app.utils import h
+from aiogram.filters import StateFilter
+from app.utils import h, main_menu_text, edit_text_or_caption
 from app.tg_ui import react
 from app.monetization import queue_wait_text
 from app.autoban import register_violation
-from app.emoji_rules import add_person_emoji, missing_emoji_message
+from app.emoji_rules import add_person_emoji, find_person_emoji, missing_emoji_message, starts_with_person_emoji
 
 router = Router()
 
@@ -34,120 +35,90 @@ async def _limit_reached(user_id: int) -> bool:
 def _limit_text() -> str:
     return f"🔒 Лимит: {_daily_limit()} постов в день."
 
-# ================== OFFER ==================
-@router.callback_query(F.data == "offer")
-async def offer(cb: CallbackQuery):
+# ================== ПРЕДЛОЖИТЬ ПОСТ ==================
+# Весь сценарий — одно состояние: пользователь просто присылает текст или
+# фото (с подписью или без). Раньше сначала надо было выбрать «С фото / Без
+# фото», а без эмодзи 🧑/👩 бот отвечал длинной ошибкой. Теперь бот сам
+# переносит эмодзи в начало, а если его нет — спрашивает «О ком пост?».
+POST_PROMPT = (
+    "✍️ <b>Пришлите текст поста</b> — можно с фото.\n\n"
+    "Перед отправкой я покажу, как он будет выглядеть. "
+    "Проверка — до 24 часов."
+)
+
+
+def cancel_post_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="❌ Отмена", callback_data="menu")]
+    ])
+
+
+async def start_post_draft(state: FSMContext) -> None:
+    """Чистый черновик: следующий текст/фото пользователя — это пост."""
+    await state.set_data({})
+    await state.set_state(PostState.wait_text_only)
+
+
+# «with_photo», «no_photo», «back_to_previous_step» — кнопки из старых
+# сообщений: ведут туда же, чтобы не показывать «кнопка устарела».
+@router.callback_query(F.data.in_({"offer", "with_photo", "no_photo", "back_to_previous_step"}))
+async def offer(cb: CallbackQuery, state: FSMContext):
     if await is_banned(cb.from_user.id):
         return await cb.answer("🚫 Вы заблокированы.", show_alert=True)
     if await _limit_reached(cb.from_user.id):
         return await cb.answer(_limit_text(), show_alert=True)
+    await start_post_draft(state)
+    await cb.answer()
+    await edit_text_or_caption(cb.message, POST_PROMPT, parse_mode='HTML',
+                               reply_markup=cancel_post_keyboard())
 
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📷 С фото", callback_data="with_photo")],
-        [InlineKeyboardButton(text="📝 Без фото", callback_data="no_photo")],
-        [InlineKeyboardButton(text="⬅ Назад", callback_data="menu")]
-    ])
-    await cb.message.edit_text(
-        "Выберите тип поста:\n\n"
-        "⚠️ <b>Важно:</b>\n"
-        "Помните о правилах публикации. Пост проходит модерацию, "
-        "срок рассмотрения — до 24 часов.",
-        parse_mode='HTML',
-        reply_markup=kb
-    )
 
-# ================== WITH PHOTO ==================
-@router.callback_query(F.data == "with_photo")
-async def with_photo(cb: CallbackQuery, state: FSMContext):
-    if await is_banned(cb.from_user.id):
-        return await cb.answer("🚫 Вы заблокированы.", show_alert=True)
-    
-    await state.set_state(PostState.wait_photo)
-    await cb.message.edit_text(
-        "Пришлите фото для публикации. 📷\n\n"
-        "<i>Можно сразу с подписью — если укажете текст с эмодзи 🧑/👩 "
-        "прямо в подписи к фото, отдельно присылать его не нужно.</i>",
-        parse_mode='HTML',
-        reply_markup=back_to_previous()
-    )
-
-@router.message(PostState.wait_photo)
-async def get_photo(msg: Message, state: FSMContext):
+@router.message(StateFilter(PostState.wait_text_only, PostState.wait_photo,
+                            PostState.wait_text_after_photo))
+async def get_post_content(msg: Message, state: FSMContext):
+    """Текст, фото с подписью или фото без подписи — в любом порядке."""
     if await is_banned(msg.from_user.id):
-        return await msg.answer("🚫 Вы заблокированы и не можете отправлять посты.")
-    
-    if not msg.photo:
-        return await msg.answer("❗ Нужно отправить именно фото.", reply_markup=back_to_previous())
-    
-    await state.update_data(photo=msg.photo[-1].file_id)
-    await state.set_state(PostState.wait_text_after_photo)
-
-    # Фото пришло сразу с подписью (обычное поведение на телефоне — фото и
-    # текст отправляются одним действием) — раньше бот эту подпись
-    # полностью игнорировал и просил прислать текст ЕЩЁ РАЗ отдельным
-    # сообщением, из-за чего не видел эмодзи 🧑/👩, если пользователь указал
-    # его именно в подписи. Теперь подпись обрабатывается сразу как текст
-    # поста. Состояние выставлено ДО этой проверки: если подпись не пройдёт
-    # валидацию, следующее сообщение пользователя (уже просто текст, без
-    # фото) всё равно попадёт в правильный хендлер ниже.
-    if msg.caption:
-        await _finalize_photo_post(msg, state, msg.caption)
-        return
-
-    await msg.answer(
-        "✅ Фото принято.\n\n"
-        "📝 <b>Теперь пришли текст к фото:</b>\n\n"
-        "⚠️ Начните текст с эмодзи: 🧑 (парень) или 👩 (девушка)",
-        parse_mode='HTML',
-        reply_markup=back_to_post_type()
-    )
-
-@router.message(PostState.wait_text_after_photo)
-async def get_text_after_photo(msg: Message, state: FSMContext):
-    if await is_banned(msg.from_user.id):
+        await state.clear()
         return await msg.answer("🚫 Вы заблокированы и не можете отправлять посты.")
 
     if msg.photo:
-        # Пользователь прислал другое фото вместо текста — заменяем фото
-        # (с подписью — сразу обрабатываем как готовый пост).
+        # Новое фото заменяет прежнее; текст, если был, сохраняется.
         await state.update_data(photo=msg.photo[-1].file_id)
-        if msg.caption:
-            return await _finalize_photo_post(msg, state, msg.caption)
-        return await msg.answer("✅ Фото заменено. Теперь пришлите текст к фото.", reply_markup=back_to_post_type())
+        text = msg.caption
+        if not text:
+            await state.set_state(PostState.wait_text_after_photo)
+            return await msg.answer("📷 Фото получил. Теперь пришлите текст к нему.",
+                                    reply_markup=cancel_post_keyboard())
+        return await handle_draft(msg, state, text)
 
     if not msg.text:
-        return await msg.answer("❗ Пришлите текст поста обычным сообщением.", reply_markup=back_to_post_type())
+        return await msg.answer("❗ Пришлите текст поста (можно вместе с фото).",
+                                reply_markup=cancel_post_keyboard())
+    await handle_draft(msg, state, msg.text)
 
-    await _finalize_photo_post(msg, state, msg.text)
 
-
-async def _finalize_photo_post(msg: Message, state: FSMContext, text: str) -> None:
-    """Общая логика для фото-поста: применяется и когда текст пришёл сразу
-    подписью к фото, и когда пришёл отдельным следующим сообщением."""
-    if not await _passes_auto_checks(msg, state, text, has_photo=True):
+async def handle_draft(msg: Message, state: FSMContext, text: str, user_id: int | None = None,
+                       src_msg_id: int | None = None) -> None:
+    """Проверки → предпросмотр. Фото берётся из черновика."""
+    photo = (await state.get_data()).get("photo")
+    text = await _passes_auto_checks(msg, state, text, has_photo=bool(photo), user_id=user_id)
+    if text is None:
         return
-
-    data = await state.get_data()
-    if not data.get("photo"):
-        await state.clear()
-        return await msg.answer("⚠️ Фото потерялось, начните заново.", reply_markup=menu_btn())
-
-    await _show_preview(msg, state, text, data["photo"])
+    await _show_preview(msg, state, text, photo, src_msg_id=src_msg_id)
 
 
 # ================== ПРЕДПРОСМОТР ПЕРЕД ОТПРАВКОЙ ==================
 async def _show_preview(msg: Message, state: FSMContext, text: str, photo: str | None,
                         src_msg_id: int | None = None) -> None:
-    """Показывает пост ровно так, как он будет выглядеть в канале, с кнопками
-    «Отправить / Изменить / Отмена». Опечатку можно исправить до модерации.
-    src_msg_id — сообщение пользователя с текстом поста (если вызывается из
-    кнопки, msg — это сообщение бота)."""
+    """Одно сообщение: пост ровно так, как он будет выглядеть в канале, и
+    кнопки «Отправить / Изменить / Удалить». src_msg_id — сообщение
+    пользователя с текстом поста (если вызывается из кнопки, msg — это
+    сообщение бота)."""
     src_msg_id = src_msg_id or msg.message_id
-    await state.update_data(draft_text=text, photo=photo, src_msg_id=src_msg_id)
+    await state.update_data(draft_text=text, photo=photo, src_msg_id=src_msg_id, emoji_draft=None)
     await state.set_state(PostState.confirm)
     # 👀 на сообщении пользователя — видно, что бот его получил.
     await react(msg.bot, msg.chat.id, src_msg_id, "👀")
-    await msg.answer("👀 <b>Так пост будет выглядеть в канале:</b>", parse_mode='HTML')
     if photo:
         await msg.answer_photo(photo=photo, caption=h(text), parse_mode='HTML', reply_markup=post_preview_keyboard())
     else:
@@ -156,36 +127,27 @@ async def _show_preview(msg: Message, state: FSMContext, text: str, photo: str |
 
 @router.message(PostState.confirm)
 async def preview_new_text(msg: Message, state: FSMContext):
-    """Вместо нажатия кнопки пользователь прислал исправленный текст (или
-    новое фото с подписью) — обновляем черновик и показываем заново."""
+    """Вместо нажатия кнопки пользователь прислал исправленный текст, новое
+    фото (с подписью или без) — обновляем черновик и показываем заново."""
     data = await state.get_data()
-    photo = data.get("photo")
     if msg.photo:
-        photo = msg.photo[-1].file_id
-        await state.update_data(photo=photo)
-    text = msg.text or msg.caption
+        await state.update_data(photo=msg.photo[-1].file_id)
+    text = msg.text or msg.caption or (data.get("draft_text") if msg.photo else None)
     if not text:
         return await msg.answer("✏️ Пришлите исправленный текст или нажмите «✅ Отправить» выше.")
-    if not await _passes_auto_checks(msg, state, text, has_photo=bool(photo)):
-        return
-    await _show_preview(msg, state, text, photo)
+    await handle_draft(msg, state, text)
 
 
 @router.callback_query(F.data == "post_edit")
 async def preview_edit(cb: CallbackQuery, state: FSMContext):
-    data = await state.get_data()
+    """Править можно, просто прислав новый текст — отдельный режим не нужен."""
     if await state.get_state() != PostState.confirm.state:
         return await cb.answer("⚠️ Черновик уже отправлен или устарел.", show_alert=True)
-    await state.set_state(PostState.wait_text_after_photo if data.get("photo") else PostState.wait_text_only)
-    await cb.answer()
-    try:
-        await cb.message.edit_reply_markup(reply_markup=None)
-    except Exception:
-        pass
-    await cb.message.answer(
-        "✏️ Пришлите исправленный текст поста"
-        + (" (фото сохранится)." if data.get("photo") else "."),
-        reply_markup=back_to_post_type(),
+    data = await state.get_data()
+    await cb.answer(
+        "✏️ Просто пришлите исправленный текст сообщением"
+        + (" — фото останется. Новое фото тоже можно." if data.get("photo") else "."),
+        show_alert=True,
     )
 
 
@@ -197,7 +159,8 @@ async def preview_cancel(cb: CallbackQuery, state: FSMContext):
         await cb.message.edit_reply_markup(reply_markup=None)
     except Exception:
         pass
-    await cb.message.answer("🗑 Черновик удалён.", reply_markup=main_menu())
+    await cb.message.answer("🗑 Черновик удалён.\n\n" + main_menu_text(cb.from_user.first_name),
+                            parse_mode='HTML', reply_markup=main_menu())
 
 
 # Пользователи, чей пост прямо сейчас отправляется. aiogram обрабатывает
@@ -267,33 +230,6 @@ async def _preview_send(cb: CallbackQuery, state: FSMContext):
     await log("new_post", f"{'photo' if photo else 'text'} post #{post_id} from user {user_id}")
 
 
-# ================== NO PHOTO ==================
-@router.callback_query(F.data == "no_photo")
-async def no_photo(cb: CallbackQuery, state: FSMContext):
-    if await is_banned(cb.from_user.id):
-        return await cb.answer("Вы заблокированы.", show_alert=True)
-    
-    await state.set_state(PostState.wait_text_only)
-    await cb.message.edit_text(
-        "Пришлите текст для публикации.\n\n"
-        "⚠️ Начните текст с эмодзи: 🧑 (парень) или 👩 (девушка)",
-        reply_markup=back_to_previous()
-    )
-
-@router.message(PostState.wait_text_only)
-async def get_text_only(msg: Message, state: FSMContext):
-    if await is_banned(msg.from_user.id):
-        return await msg.answer("🚫 Вы заблокированы и не можете отправлять посты.")
-
-    if not msg.text:
-        return await msg.answer("❗ Пришлите текст поста обычным сообщением.", reply_markup=back_to_previous())
-
-    if not await _passes_auto_checks(msg, state, msg.text):
-        return
-
-    await _show_preview(msg, state, msg.text, None)
-
-
 async def _route_safely(post_id: int, photo_checked: bool = False) -> None:
     """Маршрутизация уже сохранённого поста. Пользователю к этому моменту
     уже сказано «пост отправлен на модерацию», поэтому сбой здесь не должен
@@ -350,7 +286,7 @@ async def _notify_submitted(msg: Message, post_id: int, vip: bool = False) -> No
 
 # ================== ОБЩИЕ АВТОМАТИЧЕСКИЕ ПРОВЕРКИ ПЕРЕД СОЗДАНИЕМ ПОСТА ==================
 async def _passes_auto_checks(msg: Message, state: FSMContext, text: str, has_photo: bool = False,
-                              user_id: int | None = None) -> bool:
+                              user_id: int | None = None) -> str | None:
     """Стоп-слова (маты/оскорбления/спам) + валидация текста (в т.ч. минимум
     3 слова, обязательный эмодзи 🧑/👩) + проверка на осмысленность +
     проверка на повторяющийся (нечётко похожий) текст.
@@ -360,9 +296,14 @@ async def _passes_auto_checks(msg: Message, state: FSMContext, text: str, has_ph
     msg.text для такого сообщения всегда пустой (это и было причиной бага,
     когда эмодзи 🧑/👩 в подписи к фото не засчитывался).
 
-    Возвращает False, если пост нужно отклонить ещё до создания записи в
-    БД (пользователю уже отправлен ответ)."""
-    text = text or ""
+    Возвращает итоговый текст поста (эмодзи 🧑/👩, стоящий не в начале,
+    переносится в начало автоматически) или None, если пост дальше не идёт
+    (пользователю уже отправлен ответ)."""
+    text = (text or "").strip()
+    if text and not starts_with_person_emoji(text):
+        found = find_person_emoji(text)
+        if found:
+            text = add_person_emoji(text, found[2])
     uid = user_id if user_id is not None else msg.from_user.id
 
     # Лимит проверяется и здесь, а не только при нажатии «Предложить пост»:
@@ -370,7 +311,7 @@ async def _passes_auto_checks(msg: Message, state: FSMContext, text: str, has_ph
     if await _limit_reached(uid):
         await state.clear()
         await msg.answer(_limit_text(), reply_markup=menu_btn())
-        return False
+        return None
 
     is_blacklisted, keyword = await is_in_publication_blacklist(text)
     if is_blacklisted:
@@ -384,7 +325,7 @@ async def _passes_auto_checks(msg: Message, state: FSMContext, text: str, has_ph
         await log("auto_reject_blacklist", f"user {uid}: keyword '{keyword}'")
         await register_violation(msg.bot, uid, "blacklist")
         await state.clear()
-        return False
+        return None
 
     is_valid, error_message = validate_post_text(text, has_photo=has_photo)
     if not is_valid:
@@ -393,14 +334,16 @@ async def _passes_auto_checks(msg: Message, state: FSMContext, text: str, has_ph
             # текст заново, а предлагаем добавить его одной кнопкой.
             await state.update_data(emoji_draft=text, emoji_has_photo=has_photo,
                                     emoji_src_msg_id=msg.message_id)
-            await msg.answer(error_message, parse_mode='HTML', reply_markup=add_emoji_keyboard())
-            return False
+            await msg.answer(
+                "👤 <b>О ком пост?</b>\nНажмите кнопку — я сам поставлю 🧑 или 👩 в начало.",
+                parse_mode='HTML', reply_markup=add_emoji_keyboard())
+            return None
         await msg.answer(
             error_message,
             parse_mode='HTML',
-            reply_markup=back_to_post_type()
+            reply_markup=cancel_post_keyboard()
         )
-        return False
+        return None
 
     # Более строгая проверка на осмысленность текста — только для обычных
     # пользователей. Админам можно писать что угодно (например, тестовые
@@ -413,11 +356,11 @@ async def _passes_auto_checks(msg: Message, state: FSMContext, text: str, has_ph
                 "Текст не похож на осмысленное сообщение. Опишите словами, "
                 "что вы хотите рассказать.",
                 parse_mode='HTML',
-                reply_markup=back_to_post_type()
+                reply_markup=cancel_post_keyboard()
             )
             await log("auto_reject_gibberish", f"user {uid}: {gibberish_reason}")
             await register_violation(msg.bot, uid, "gibberish")
-            return False
+            return None
 
     duplicate_count = await count_similar_posts(text)
     if duplicate_count >= get_setting("DUPLICATE_REPEAT_LIMIT"):
@@ -431,34 +374,9 @@ async def _passes_auto_checks(msg: Message, state: FSMContext, text: str, has_ph
         await log("auto_reject_duplicate", f"user {uid}: {duplicate_count} похожих постов")
         await register_violation(msg.bot, uid, "duplicate")
         await state.clear()
-        return False
+        return None
 
-    return True
-
-
-@router.callback_query(F.data == "back_to_previous_step")
-async def back_to_previous_step(cb: CallbackQuery, state: FSMContext):
-    await state.clear()
-    
-    if await is_banned(cb.from_user.id):
-        return await cb.answer("🚫 Вы заблокированы.", show_alert=True)
-    if await _limit_reached(cb.from_user.id):
-        return await cb.answer(_limit_text(), show_alert=True)
-
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📷 С фото", callback_data="with_photo")],
-        [InlineKeyboardButton(text="📝 Без фото", callback_data="no_photo")],
-        [InlineKeyboardButton(text="⬅ Назад", callback_data="menu")]
-    ])
-    
-    await cb.message.edit_text(
-        "Выберите тип поста:\n\n"
-        "⚠️ <b>Важно:</b>\n"
-        "Помните о правилах публикации",
-        parse_mode='HTML',
-        reply_markup=kb
-    )
-    await cb.answer()
+    return text
 
 
 # ================== ДОБАВИТЬ ЭМОДЗИ ОДНОЙ КНОПКОЙ ==================
@@ -479,7 +397,8 @@ async def add_emoji(cb: CallbackQuery, state: FSMContext):
         await cb.message.edit_reply_markup(reply_markup=None)
     except Exception:
         pass
-    if not await _passes_auto_checks(cb.message, state, text, has_photo=has_photo, user_id=cb.from_user.id):
+    text = await _passes_auto_checks(cb.message, state, text, has_photo=has_photo, user_id=cb.from_user.id)
+    if text is None:
         return
     await _show_preview(cb.message, state, text, data.get("photo") if has_photo else None,
                         src_msg_id=data.get("emoji_src_msg_id"))

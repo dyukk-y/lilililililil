@@ -115,11 +115,11 @@ async def test_stale_add_emoji_button(app_ready, fake):
 
 
 @pytestmark_async
-async def test_emoji_not_at_start_is_moved_by_button(app_ready, fake):
+async def test_emoji_not_at_start_is_moved_automatically(app_ready, fake):
     uid = 9004
     await app_ready.feed_update(bot, H.message_update(uid, "/start"))
-    await app_ready.feed_update(bot, H.callback_update(uid, "no_photo"))
+    await app_ready.feed_update(bot, H.callback_update(uid, "offer"))
     await app_ready.feed_update(bot, H.message_update(uid, "кто знает эту девушку из парка 👩"))
-    assert "в самом начале" in fake.of("SendMessage")[-1].text
-    await app_ready.feed_update(bot, H.callback_update(uid, "addemoji_f"))
-    assert fake.of("SendMessage")[-1].text == "👩 кто знает эту девушку из парка"
+    preview = fake.of("SendMessage")[-1]
+    assert preview.text == "👩 кто знает эту девушку из парка"
+    assert preview.reply_markup.inline_keyboard[0][0].callback_data == "post_send"

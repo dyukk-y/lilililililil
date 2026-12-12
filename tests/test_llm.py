@@ -158,3 +158,12 @@ async def test_vision_off_photo_without_nudenet_waits_for_human(app_ready, fake,
     from app import config
     monkeypatch.setattr(config, "LLM_VISION_MODEL", "")
     assert await _route_photo(9614) == "moderation"
+
+
+async def test_vision_ping(app_ready, fake, photo_env):
+    from app import llm
+    photo_env["vision"] = '{"verdict": "ok", "reason": ""}'
+    assert (await llm.ping_vision())[0] is True
+    photo_env["vision"] = None  # модель ответила ошибкой — например, не принимает фото
+    ok, info = await llm.ping_vision()
+    assert ok is False and "не принимает" in info

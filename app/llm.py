@@ -24,7 +24,7 @@ from app.runtime_settings import get as get_setting
 logger = logging.getLogger(__name__)
 
 _sem = asyncio.Semaphore(2)          # не больше 2 запросов одновременно
-_down_until = 0.0                    # после сбоя не дёргаем API минуту
+_down_until = {"text": 0.0, "vision": 0.0}  # после сбоя не дёргаем API минуту
 _DOWN_PAUSE = 60
 
 SYSTEM_PROMPT = """Ты — модератор анонимного Telegram-канала небольшого посёлка. В канал
@@ -94,8 +94,8 @@ def vision_enabled() -> bool:
 
 
 async def _chat(messages: list[dict], vision: bool = False) -> Optional[str]:
-    global _down_until
-    if time.monotonic() < _down_until:
+    kind = "vision" if vision else "text"
+    if time.monotonic() < _down_until[kind]:
         return None
     base, key, model = ((config.LLM_VISION_URL, config.LLM_VISION_KEY, config.LLM_VISION_MODEL) if vision
                         else (config.LLM_API_URL, config.LLM_API_KEY, config.LLM_MODEL))
@@ -109,13 +109,13 @@ async def _chat(messages: list[dict], vision: bool = False) -> Optional[str]:
                 async with session.post(url, json=body, headers=headers) as resp:
                     if resp.status != 200:
                         logger.warning("ИИ ответил %s: %s", resp.status, (await resp.text())[:300])
-                        _down_until = time.monotonic() + _DOWN_PAUSE
+                        _down_until[kind] = time.monotonic() + _DOWN_PAUSE
                         return None
                     data = await resp.json(content_type=None)
         return data["choices"][0]["message"]["content"]
     except Exception as e:
         logger.warning("ИИ недоступен: %s", e)
-        _down_until = time.monotonic() + _DOWN_PAUSE
+        _down_until[kind] = time.monotonic() + _DOWN_PAUSE
         return None
 
 
@@ -175,8 +175,7 @@ async def ping() -> tuple[bool, str]:
     """Проверка подключения для админа."""
     if not is_configured():
         return False, "не настроен (нет LLM_API_URL / LLM_API_KEY)"
-    global _down_until
-    _down_until = 0.0
+    _down_until["text"] = _down_until["vision"] = 0.0
     started = time.monotonic()
     result = await moderate("🧑 кто знает парня в синей куртке с остановки") if enabled() else None
     if not enabled():
@@ -185,3 +184,18 @@ async def ping() -> tuple[bool, str]:
     if result is None:
         return False, "нет ответа (проверьте адрес, ключ и модель)"
     return True, f"работает, ответ за {time.monotonic() - started:.1f} с"
+
+
+async def ping_vision() -> tuple[bool, str]:
+    """Принимает ли модель для фото изображения (тест на белом квадрате)."""
+    if not vision_enabled():
+        return False, "не подключена"
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), "white").save(buf, "PNG")
+    _down_until["vision"] = 0.0
+    result = await moderate_photo(buf.getvalue(), "проверка")
+    if result is None:
+        return False, "модель не принимает фото или не отвечает (см. логи)"
+    return True, "фото принимает"

@@ -247,6 +247,11 @@ LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
 LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-chat").strip()
 LLM_TIMEOUT = _optional_int("LLM_TIMEOUT", 25)
 LLM_MODERATION = _flag("LLM_MODERATION", "true")
+# Проверка самих фото моделью, которая видит изображения (DeepSeek API их не
+# видит). Пустая LLM_VISION_MODEL — выключено. Адрес и ключ по умолчанию те же.
+LLM_VISION_MODEL = os.getenv("LLM_VISION_MODEL", "").strip()
+LLM_VISION_URL = os.getenv("LLM_VISION_URL", "").strip() or LLM_API_URL
+LLM_VISION_KEY = os.getenv("LLM_VISION_KEY", "").strip() or LLM_API_KEY
 AUTOPILOT_DECIDE_HOURS = _optional_int("AUTOPILOT_DECIDE_HOURS", 2)
 AUTOPILOT_TRUSTED_PHOTOS = _flag("AUTOPILOT_TRUSTED_PHOTOS", "true")
 TRUSTED_MIN_PUBLISHED = _optional_int("TRUSTED_MIN_PUBLISHED", 5)

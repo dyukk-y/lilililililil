@@ -31,20 +31,38 @@ SYSTEM_PROMPT = """Ты — модератор анонимного Telegram-к�
 присылают посты о людях: «кто знает этого парня», «расскажите про девушку»,
 знакомства, поиск человека, которого видели.
 
-ОТКЛОНЯЙ пост (reject), если в нём:
+ОТКЛОНЯЙ пост (reject), если в нём (будь строгим — в канал не должен идти шлак):
 - оскорбления, унижение, травля, угрозы, разглашение интимного;
 - человек младше 14 лет (по возрасту, классу, описанию «ребёнок»);
 - запрещённые вещества (наркотики, снюс и т.п.);
 - питбайкеры;
 - реклама, продажа, услуги, потерянные вещи, животные — не про людей;
 - личные данные: номер телефона, адрес, фамилия с целью травли;
-- бессмыслица или текст не о человеке.
+- бессмыслица, флуд, набор слов, текст не о человеке;
+- пост без фото, по которому невозможно понять, о ком речь: нет ни описания
+  внешности, ни места/времени, ни имени/username (например, просто «кто это?»,
+  «кто знает?», «напишите мне») — причина: попроси добавить описание;
+- провокации, разжигание ссор, «сливы» переписок, политика, призывы к насилию.
 
 ОДОБРЯЙ (ok) обычные посты о людях, даже с ошибками и сленгом.
+Если к посту есть фото, короткая подпись вроде «кто знает эту девушку?» — это нормально.
 Если не уверен — unsure.
 
 Ответь ТОЛЬКО JSON без пояснений:
 {"verdict": "ok" | "reject" | "unsure", "reason": "коротко по-русски, для автора, без упоминания ИИ"}"""
+
+
+VISION_PROMPT = """Ты — модератор фото для анонимного Telegram-канала посёлка с постами о людях.
+Посмотри на фото и подпись. ОТКЛОНЯЙ (reject), если на фото:
+- обнажённое тело, нижнее бельё, интимный или сексуальный контент;
+- ребёнок или подросток, которому на вид меньше 14 лет;
+- кровь, насилие, оружие, наркотики;
+- скриншот переписки, документа, паспорта, номера телефона или адреса;
+- реклама, объявление, товар, животное вместо человека;
+- нет человека вообще или фото не относится к подписи;
+- унизительное фото, сделанное явно для травли.
+ОДОБРЯЙ (ok) обычные фото людей. Если не уверен — unsure.
+Ответь ТОЛЬКО JSON: {"verdict": "ok" | "reject" | "unsure", "reason": "коротко по-русски, для автора"}"""
 
 
 def is_configured() -> bool:
@@ -70,13 +88,20 @@ def _parse(content: str) -> Optional[tuple[str, str]]:
     return verdict, reason
 
 
-async def _chat(messages: list[dict]) -> Optional[str]:
+def vision_enabled() -> bool:
+    return bool(config.LLM_VISION_MODEL and config.LLM_VISION_URL and config.LLM_VISION_KEY
+                and get_setting("LLM_MODERATION"))
+
+
+async def _chat(messages: list[dict], vision: bool = False) -> Optional[str]:
     global _down_until
     if time.monotonic() < _down_until:
         return None
-    url = config.LLM_API_URL.rstrip("/") + "/chat/completions"
-    body = {"model": config.LLM_MODEL, "messages": messages, "temperature": 0, "stream": False}
-    headers = {"Authorization": f"Bearer {config.LLM_API_KEY}", "Content-Type": "application/json"}
+    base, key, model = ((config.LLM_VISION_URL, config.LLM_VISION_KEY, config.LLM_VISION_MODEL) if vision
+                        else (config.LLM_API_URL, config.LLM_API_KEY, config.LLM_MODEL))
+    url = base.rstrip("/") + "/chat/completions"
+    body = {"model": model, "messages": messages, "temperature": 0, "stream": False}
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     try:
         async with _sem:
             timeout = aiohttp.ClientTimeout(total=config.LLM_TIMEOUT)
@@ -108,6 +133,41 @@ async def moderate(text: str, ocr_text: str = "", has_photo: bool = False) -> Op
     result = _parse(content) if content else None
     if content and not result:
         logger.warning("Не удалось разобрать ответ ИИ: %r", content[:300])
+    return result
+
+
+def _shrink_jpeg(data: bytes, side: int = 768) -> bytes:
+    """Уменьшает фото перед отправкой: дешевле и быстрее."""
+    import io
+    from PIL import Image
+    img = Image.open(io.BytesIO(data)).convert("RGB")
+    img.thumbnail((side, side))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=85)
+    return out.getvalue()
+
+
+async def moderate_photo(image: bytes, caption: str = "") -> Optional[tuple[str, str]]:
+    """Проверка самого фото vision-моделью. None — выключено/недоступно."""
+    if not vision_enabled():
+        return None
+    import base64
+    try:
+        jpeg = await asyncio.to_thread(_shrink_jpeg, image)
+    except Exception:
+        logger.warning("Не удалось подготовить фото для ИИ")
+        return None
+    url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+    content = await _chat([
+        {"role": "system", "content": VISION_PROMPT},
+        {"role": "user", "content": [
+            {"type": "text", "text": f"Подпись к фото:\n{caption or '(нет)'}"},
+            {"type": "image_url", "image_url": {"url": url}},
+        ]},
+    ], vision=True)
+    result = _parse(content) if content else None
+    if content and not result:
+        logger.warning("Не удалось разобрать ответ ИИ по фото: %r", content[:300])
     return result
 
 

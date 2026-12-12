@@ -18,8 +18,10 @@ def ai(monkeypatch):
     monkeypatch.setattr(ai_learning, "predict", lambda text: None)
     holder = {"answer": None, "calls": []}
 
-    async def fake_chat(messages):
+    async def fake_chat(messages, vision=False):
         holder["calls"].append(messages)
+        if vision:
+            return holder.get("vision")
         return holder["answer"]
 
     monkeypatch.setattr(llm, "_chat", fake_chat)
@@ -91,3 +93,68 @@ async def test_admin_ai_command(app_ready, fake, ai):
     ai["answer"] = '{"verdict": "ok", "reason": ""}'
     await app_ready.feed_update(__import__("app.loader", fromlist=["bot"]).bot, H.message_update(ADMIN_ID, "/ai"))
     assert "работает" in fake.of("EditMessageText")[-1].text
+
+
+_HASHES = iter(range(10_000))  # у каждого фото свой хэш — иначе «повтор фото»
+
+
+@pytest.fixture()
+def photo_env(monkeypatch, ai):
+    """Фото: скачивание/OCR подменены, NudeNet недоступен, vision-модель подключена."""
+    import io
+    from PIL import Image
+    from app import config, services
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 40), "white").save(buf, "PNG")
+    png = buf.getvalue()
+
+    async def fake_download(*a, **k):
+        return io.BytesIO(png)
+
+    async def fake_analyze(data):
+        import hashlib
+        return hashlib.md5(str(next(_HASHES)).encode() + b"salt-llm").hexdigest()[:16], "", True, ""
+
+    monkeypatch.setattr(services.bot, "download", fake_download)
+    monkeypatch.setattr(services, "analyze_media", fake_analyze)
+    monkeypatch.setattr(services, "photo_detector_available", lambda: False)
+    monkeypatch.setattr(config, "LLM_VISION_MODEL", "vision-test")
+    monkeypatch.setattr(config, "LLM_VISION_URL", "http://llm.test/v1")
+    monkeypatch.setattr(config, "LLM_VISION_KEY", "sk-test")
+    ai["answer"] = '{"verdict": "ok", "reason": ""}'
+    return ai
+
+
+async def _route_photo(uid, text="👩 кто знает девушку на фото"):
+    from app.database import create_post, get_post_status, register_user
+    from app.services import route_new_post
+    await register_user(H.user(uid))
+    pid = await create_post(uid, text, f"ph_{uid}")
+    await route_new_post(pid, photo_checked=True)
+    status = await get_post_status(pid)
+    return status
+
+
+async def test_vision_rejects_photo(app_ready, fake, photo_env):
+    photo_env["vision"] = '{"verdict": "reject", "reason": "На фото ребёнок младше 14 лет."}'
+    assert await _route_photo(9611) == "rejected"
+    note = [c for c in fake.of("SendMessage") if int(c.chat_id) == 9611][-1]
+    assert "младше 14" in note.text
+    img = photo_env["calls"][-1][1]["content"][1]["image_url"]["url"]
+    assert img.startswith("data:image/jpeg;base64,")
+
+
+async def test_vision_ok_approves_even_without_nudenet(app_ready, fake, photo_env):
+    photo_env["vision"] = '{"verdict": "ok", "reason": ""}'
+    assert await _route_photo(9612) == "approved"
+
+
+async def test_vision_unsure_goes_to_human(app_ready, fake, photo_env):
+    photo_env["vision"] = '{"verdict": "unsure", "reason": "плохо видно"}'
+    assert await _route_photo(9613) == "moderation"
+
+
+async def test_vision_off_photo_without_nudenet_waits_for_human(app_ready, fake, photo_env, monkeypatch):
+    from app import config
+    monkeypatch.setattr(config, "LLM_VISION_MODEL", "")
+    assert await _route_photo(9614) == "moderation"

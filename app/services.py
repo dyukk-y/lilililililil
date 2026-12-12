@@ -657,6 +657,7 @@ async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
     # «фото проверить автоматически не удалось» — тогда решает человек.
     media_reject: Optional[str] = None
     media_unverifiable = False
+    media_bytes: Optional[bytes] = None
 
     if photo:
         try:
@@ -695,6 +696,26 @@ async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
             media_ok = False
             media_reason = "ошибка анализа фото"
             media_unverifiable = True
+
+    if photo and media_bytes and not media_reject:
+        # ИИ, который видит изображения (если подключён): возраст, интим,
+        # скриншоты с личными данными — то, что не ловят NudeNet и OCR.
+        from app import llm
+        vision = await llm.moderate_photo(media_bytes, text)
+        if vision:
+            v_verdict, v_reason = vision
+            await log("llm_vision", f"post #{post_id}: {v_verdict} — {v_reason}")
+            media_reason = (media_reason + "; " if media_reason else "") + f"ИИ по фото: {v_verdict} ({v_reason})"
+            if v_verdict == "reject":
+                media_ok = False
+                media_reject = v_reason or "Фото не подходит для канала."
+            elif v_verdict == "unsure":
+                media_ok = False
+                media_unverifiable = True
+            elif media_unverifiable and media_bytes:
+                # ИИ посмотрел фото — недоступность NudeNet больше не повод ждать человека.
+                media_unverifiable = False
+                media_ok = True
 
     analysis_text = text
     if ocr_text:

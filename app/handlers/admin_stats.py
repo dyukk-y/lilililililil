@@ -44,6 +44,9 @@ async def ai_check(msg: Message):
         text=f"{'✅' if ok else '❌'} <b>ИИ-модератор:</b> {h(info)}\n\n"
         f"Адрес: <code>{h(config.LLM_API_URL or '—')}</code>\n"
         f"Модель: <code>{h(config.LLM_MODEL)}</code>\n"
+        + (f"Фото: <code>{h(config.LLM_VISION_MODEL)}</code>\n" if config.LLM_VISION_MODEL
+           else "Фото: NudeNet + текст на фото (DeepSeek изображения не видит)\n")
+        + 
         f"Проверка постов: {'вкл' if get_setting('LLM_MODERATION') else 'выкл'} "
         "(⚙️ Настройки → 🤖 Автопилот)",
         parse_mode="HTML",

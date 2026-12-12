@@ -716,8 +716,24 @@ async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
         return
 
     from app import autopilot
+    force_manual = False
     if get_setting("AUTOPILOT_FULL"):
         verdict, why = autopilot.full_decision(text, ocr_text, decision, media_reject, media_unverifiable)
+        if verdict in ("publish", "manual"):
+            # Правила пройдены — финальное слово за ИИ-модератором (если
+            # подключён). Сбой ИИ = None, решение правил остаётся в силе.
+            from app import llm
+            ai = await llm.moderate(text, ocr_text, has_photo=bool(photo))
+            if ai:
+                ai_verdict, ai_reason = ai
+                await log("llm", f"post #{post_id}: {ai_verdict} — {ai_reason}")
+                await set_ai_analysis(post_id, decision.score, decision.confidence, decision.decision,
+                                      f"{final_reason}; ИИ-модератор: {ai_verdict} ({ai_reason})", ocr_text)
+                if ai_verdict == "reject":
+                    verdict, why = "reject", ai_reason or autopilot.AUTO_REJECT_REASON
+                elif ai_verdict == "unsure" and verdict == "publish":
+                    verdict = "manual"
+                    final_reason += f"; ИИ-модератор сомневается: {ai_reason}"
         if verdict == "publish":
             await log("autopilot_full", f"post #{post_id}: одобрен")
             await process_new_post(post_id)
@@ -726,13 +742,17 @@ async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
             await log("autopilot_full", f"post #{post_id}: отклонён — {why}")
             await reject_post(post_id, moderator_id=None, reason=why)
             return
-        # verdict == "manual": фото не удалось проверить — решает человек.
+        # verdict == "manual": фото не удалось проверить или ИИ сомневается —
+        # решает человек (текст — в течение AUTOPILOT_DECIDE_HOURS).
+        force_manual = True
 
-    if decision.decision == "auto" and media_ok:
+    if not force_manual and decision.decision == "auto" and media_ok:
         await process_new_post(post_id)
         return
 
-    if not photo:
+    if force_manual:
+        pass
+    elif not photo:
         verdict = autopilot.text_decision(decision)
         if verdict == "publish":
             await log("autopilot", f"post #{post_id}: автопубликация (модель {decision.learned:.0%})")

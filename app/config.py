@@ -240,6 +240,13 @@ AUTOPILOT_TEXT = _flag("AUTOPILOT_TEXT", "true")
 # одобряется или отклоняется. Человеку уходят только фото, которые
 # невозможно проверить автоматически (анализатор фото недоступен).
 AUTOPILOT_FULL = _flag("AUTOPILOT_FULL", "true")
+
+# ИИ-модератор на внешней языковой модели (см. app/llm.py). Пусто — выключен.
+LLM_API_URL = os.getenv("LLM_API_URL", "https://api.deepseek.com/v1").strip()
+LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
+LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-chat").strip()
+LLM_TIMEOUT = _optional_int("LLM_TIMEOUT", 25)
+LLM_MODERATION = _flag("LLM_MODERATION", "true")
 AUTOPILOT_DECIDE_HOURS = _optional_int("AUTOPILOT_DECIDE_HOURS", 2)
 AUTOPILOT_TRUSTED_PHOTOS = _flag("AUTOPILOT_TRUSTED_PHOTOS", "true")
 TRUSTED_MIN_PUBLISHED = _optional_int("TRUSTED_MIN_PUBLISHED", 5)

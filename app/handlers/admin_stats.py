@@ -23,6 +23,32 @@ logger = logging.getLogger(__name__)
 
 router = Router()
 
+
+def _llm_state() -> str:
+    from app import llm
+    if not llm.is_configured():
+        return "не подключён"
+    return "вкл" if llm.enabled() else "выкл"
+
+
+@router.message(F.text == "/ai", F.chat.type == "private")
+async def ai_check(msg: Message):
+    """Проверка подключения ИИ-модератора (только для админов)."""
+    if not _is_admin(msg.from_user.id):
+        return
+    from app import config, llm
+    wait = await msg.answer("⏳ Проверяю ИИ…")
+    ok, info = await llm.ping()
+    await msg.bot.edit_message_text(
+        chat_id=msg.chat.id, message_id=wait.message_id,
+        text=f"{'✅' if ok else '❌'} <b>ИИ-модератор:</b> {h(info)}\n\n"
+        f"Адрес: <code>{h(config.LLM_API_URL or '—')}</code>\n"
+        f"Модель: <code>{h(config.LLM_MODEL)}</code>\n"
+        f"Проверка постов: {'вкл' if get_setting('LLM_MODERATION') else 'выкл'} "
+        "(⚙️ Настройки → 🤖 Автопилот)",
+        parse_mode="HTML",
+    )
+
 # ================== АДМИНСКАЯ СТАТИСТИКА ==================
 @router.callback_query(F.data == "admin_stats")
 async def admin_stats(cb: CallbackQuery):
@@ -188,6 +214,7 @@ async def admin_ai_stats(cb: CallbackQuery):
         autopilot_count = (await cur.fetchone())[0]
     autopilot_line = (
         f"🤖 Автопилот: полный {'вкл' if get_setting('AUTOPILOT_FULL') else 'выкл'}, "
+        f"ИИ-модератор {_llm_state()}, "
         f"текст {'вкл' if get_setting('AUTOPILOT_TEXT') else 'выкл'}, "
         f"фото доверенных {'вкл' if get_setting('AUTOPILOT_TRUSTED_PHOTOS') else 'выкл'} · "
         f"решений за 30 дней: <b>{autopilot_count}</b>"

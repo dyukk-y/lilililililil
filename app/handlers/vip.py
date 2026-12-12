@@ -48,7 +48,7 @@ def vip_perks_text() -> str:
         lines.append(f"📌 Скидка {discount}% на закреп своего поста")
     lines.append("🔁 Бесплатная повторная отправка, если модераторы не успели")
     lines.append("👑 Значок VIP в профиле")
-    return "\n".join(f"• {line}" for line in lines)
+    return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
 
 async def _invoice_link(bot, user_id: int) -> str | None:
@@ -77,19 +77,20 @@ async def render_vip(bot, user_id: int):
         renew = ("⏸ Автопродление отключено — VIP действует до конца оплаченного срока."
                  if vip["is_canceled"] else f"🔄 Продлится автоматически за {price} ⭐.")
         text = (
-            "👑 <b>У вас VIP-статус</b>\n\n"
-            f"📅 Действует до: {tg_time(vip['expires_at'])}\n"
-            f"🔎 Бесплатных расшифровок осталось: <b>{left}</b>\n"
-            f"{renew}\n\n"
-            f"<b>Что входит:</b>\n{vip_perks_text()}"
+            "👑 <b>VIP активен</b>\n\n"
+            f"Действует до {tg_time(vip['expires_at'])}\n"
+            f"Расшифровок осталось: <b>{left}</b>\n"
+            f"<i>{renew}</i>\n\n"
+            f"<b>Что входит</b>\n{vip_perks_text()}"
         )
         return text, vip_keyboard(None, active=True, canceled=vip["is_canceled"], shop_button=None)
 
     link = await _invoice_link(bot, user_id)
     text = (
-        f"👑 <b>VIP-статус — {price} ⭐ в месяц</b>\n\n"
+        "👑 <b>VIP</b>\n"
+        f"<b>{price} ⭐</b> в месяц\n\n"
         f"{vip_perks_text()}\n\n"
-        "<i>Оплата раз в 30 дней, отключить автопродление можно в любой момент.</i>"
+        "<i>Списание раз в 30 дней. Отключить можно в любой момент.</i>"
     )
     if not link:
         text += "\n\n⚠️ Оформление временно недоступно, попробуйте позже."
@@ -104,10 +105,8 @@ async def vip_screen(cb: CallbackQuery):
         return await cb.answer("👑 VIP оформляется в личных сообщениях с ботом.", show_alert=True)
     await cb.answer()
     text, kb = await render_vip(cb.message.bot, cb.from_user.id)
-    try:
-        await cb.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
-    except Exception:
-        await cb.message.answer(text, parse_mode="HTML", reply_markup=kb)
+    from app.tg_ui import show_screen
+    await show_screen(cb.message, text, reply_markup=kb)
 
 
 @router.callback_query(F.data.in_({"vip_renew_off", "vip_renew_on"}))

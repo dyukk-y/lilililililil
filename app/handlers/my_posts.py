@@ -33,31 +33,35 @@ async def _render(cb: CallbackQuery, page: int) -> None:
     rows, total = await get_user_posts(cb.from_user.id, PAGE, page * PAGE)
     kb: list = []
     if not rows:
-        text = "📋 <b>Мои посты</b>\n\nВы ещё ничего не предлагали. Нажмите «✍️ Предложить пост» в меню."
+        text = ("📋 <b>Мои посты</b>\n\n"
+                "Здесь пока пусто.\n"
+                "<i>Пришлите боту текст или фото — и первый пост готов.</i>")
+        kb.append([btn("✍️ Предложить пост", "offer")])
     else:
-        lines = [f"📋 <b>Мои посты</b> · всего {total}\n"]
+        lines = [f"📋 <b>Мои посты</b> · {total}"]
         for post_id, text_, photo, time_, status, reason, channel_msg, source in rows:
             icon = "📷 " if photo else ""
-            line = (f"<b>#{post_id}</b> · {_STATUS.get(status, status)} · {tg_time_iso(time_, '%d.%m %H:%M')}\n"
-                    f"{icon}<i>{h(shorten(text_ or '', 60))}</i>")
+            line = (f"<b>#{post_id}</b>  {_STATUS.get(status, status)} · {tg_time_iso(time_, '%d.%m %H:%M')}\n"
+                    f"<blockquote>{icon}{h(shorten(text_ or '', 70))}")
             if status == "rejected" and reason:
-                line += f"\n└ Причина: {h(shorten(reason, 120))}"
+                line += f"\n<i>Причина: {h(shorten(reason, 120))}</i>"
+            line += "</blockquote>"
             lines.append(line)
             if status == "published" and channel_msg:
                 link = await channel_post_link(channel_msg)
                 if link:
-                    kb.append([btn(f"🔗 #{post_id} в канале", url=link)])
+                    kb.append([btn(f"↗ Открыть #{post_id}", url=link)])
             if status in ("moderation", "approved") and source == "bot":
                 kb.append([btn(f"🚫 Отменить #{post_id}", f"mypost_cancel_{post_id}", style=DANGER)])
         text = "\n\n".join(lines)
         nav = []
         if page > 0:
-            nav.append(btn("◀️ Новее", f"my_posts_{page - 1}"))
+            nav.append(btn("‹ Новее", f"my_posts_{page - 1}"))
         if (page + 1) * PAGE < total:
-            nav.append(btn("Старее ▶️", f"my_posts_{page + 1}"))
+            nav.append(btn("Старее ›", f"my_posts_{page + 1}"))
         if nav:
             kb.append(nav)
-    kb.append([btn("🏠 Главное меню", "menu")])
+    kb.append([btn("← Профиль", "profile"), btn("🏠 Меню", "menu")])
     await show_screen(cb.message, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
 
 

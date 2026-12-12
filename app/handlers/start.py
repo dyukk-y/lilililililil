@@ -49,6 +49,9 @@ async def start(msg: Message, command: CommandObject, state: FSMContext):
     if msg.chat.type not in ['private']:
         return await msg.answer("⚠️ Бот работает только в личных сообщениях")
     
+    from app.bot_commands import ensure_admin_commands
+    await ensure_admin_commands(msg.bot, msg.from_user.id)
+
     ban_status = await get_ban_status(msg.from_user.id)
 
     if ban_status["bot"]:

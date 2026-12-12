@@ -20,19 +20,17 @@ def get_subscription_keyboard(subscriptions_to_show: List[Dict[str, Any]]) -> In
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 # ================== KEYBOARDS ==================
+BACK = "← Назад"
+
+
 def main_menu():
+    """Главное меню — только главное: пост, профиль, VIP, помощь.
+    «Мои посты» — в профиле; правила, реклама, удаление, автор и контакты —
+    в «Помощи». Ряд со ссылками Stars/VPN — без изменений."""
     return InlineKeyboardMarkup(inline_keyboard=[
         [btn("✍️ Предложить пост", "offer", style=PRIMARY)],
-        [
-            InlineKeyboardButton(text="📋 Мои посты", callback_data="my_posts"),
-            InlineKeyboardButton(text="👤 Профиль", callback_data="profile"),
-        ],
-        [
-            InlineKeyboardButton(text="❓ Помощь", callback_data="faq"),
-            InlineKeyboardButton(text="📜 Правила", callback_data="rules"),
-        ],
-        [btn("👑 VIP-статус", "vip"),
-         InlineKeyboardButton(text="📢 Реклама", url="https://t.me/smotrmaslyanino_price")],
+        [btn("👤 Профиль", "profile"), btn("👑 VIP", "vip")],
+        [btn("💬 Помощь", "faq")],
         [
             InlineKeyboardButton(text="⭐ Stars", url="https://t.me/theyasha_bot?start=ref_6702947726"),
             InlineKeyboardButton(text="🔒 VPN", url="https://t.me/YashaVPN_robot?start=anhVIOjJ"),
@@ -41,20 +39,19 @@ def main_menu():
 
 def profile_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📋 Мои посты", callback_data="my_posts"),
-         InlineKeyboardButton(text="❤️ Пожертвовать", callback_data="donate")],
-        [btn("👑 VIP-статус", "vip")],
-        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu")]
+        [btn("📋 Мои посты", "my_posts"), btn("👑 VIP", "vip")],
+        [btn("❤️ Поддержать проект", "donate")],
+        [btn(BACK, "menu")],
     ])
 
 def menu_btn():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu")]
+        [btn("🏠 Меню", "menu")]
     ])
 
 def menu_navigation_keyboard(back_callback: str = "menu"):
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🏠 Главное меню", callback_data=back_callback)]
+        [InlineKeyboardButton(text="🏠 Меню", callback_data=back_callback)]
     ])
 
 def cancel_to_menu_keyboard():
@@ -65,7 +62,7 @@ def cancel_to_menu_keyboard():
 def rules_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="⚖️ Юридическое уведомление", url="https://teletype.in/@smotrmaslyanino/responsibility")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu")]
+        [btn(BACK, "faq")],
     ])
 
 def back_to_post_type():
@@ -75,55 +72,56 @@ def back_to_post_type():
 
 def faq_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="🗑️ Удалить запись", callback_data="delete_post_request"),
-            InlineKeyboardButton(text="🔎 Узнать автора", callback_data="author_lookup_start"),
-        ],
-        [InlineKeyboardButton(text="👥 Администрация", callback_data="admins")],
-        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu")]
+        [btn("📜 Правила", "rules"), btn("📢 Реклама", "ads")],
+        [btn("🔎 Узнать автора", "author_lookup_start"), btn("🗑 Удалить запись", "delete_post_request")],
+        [btn("👥 Связаться с нами", "admins")],
+        [btn(BACK, "menu")],
     ])
 
 def admins_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="faq")],
-        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu")]
+        [btn(BACK, "faq")],
     ])
 
 def admin_menu(is_super_admin: bool = False):
-    """Компактная админ-панель: сетка 2×N вместо 13 строк по одной кнопке."""
-    B = InlineKeyboardButton
-    keyboard = [
-        [B(text="📅 Очередь", callback_data="pending_posts"),
-         B(text="📊 Статистика", callback_data="admin_stats")],
-        [B(text="🤖 ИИ", callback_data="admin_ai_stats"),
-         B(text="🔑 Фразы", callback_data="auto_phrase_list")],
-        [B(text="🚫 Баны и стоп-слова", callback_data="blacklist"),
-         B(text="💳 Подписки", callback_data="manage_subscriptions")],
-        [B(text="✉️ Рассылка", callback_data="broadcast"),
-         B(text="📢 Реклама", callback_data="admin_ad_post")],
-        [B(text="📋 Логи", callback_data="admin_logs"),
-         B(text="🗄 Бэкап", callback_data="admin_backup_now")],
-    ]
-    if is_super_admin:
-        keyboard.append([
-            B(text="⚙️ Настройки", callback_data="settings_list"),
-            B(text="💬 Комментарий", callback_data="settings_intro_comment"),
-        ])
-        keyboard.append([B(text="📥 Экспорт пользователей", callback_data="export_users"),
-                         B(text="♻️ Восстановить", callback_data="admin_restore")])
-    keyboard.append([B(text="🔄 Обновить", callback_data="admin_panel")])
-    return InlineKeyboardMarkup(inline_keyboard=keyboard)
+    """Админ-панель: ежедневное — сверху, редкое — в двух разделах."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [btn("📅 Очередь", "pending_posts", style=PRIMARY), btn("📊 Статистика", "admin_stats")],
+        [btn("📢 Реклама", "admin_ad_post"), btn("✉️ Рассылка", "broadcast")],
+        [btn("🛡 Модерация", "admin_mod"), btn("⚙️ Система", "admin_sys")],
+        [btn("🔄 Обновить", "admin_panel")],
+    ])
 
-def admin_back_keyboard(extra: list | None = None) -> InlineKeyboardMarkup:
+
+def admin_moderation_menu():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [btn("🤖 ИИ и автопилот", "admin_ai_stats"), btn("🔑 Фразы", "auto_phrase_list")],
+        [btn("👤 Баны", "banned_users"), btn("📝 Стоп-слова", "pub_blacklist")],
+        [btn("💳 Обязательные подписки", "manage_subscriptions")],
+        [btn(BACK, "admin_panel")],
+    ])
+
+
+def admin_system_menu(is_super_admin: bool = False):
+    rows = []
+    if is_super_admin:
+        rows.append([btn("⚙️ Настройки", "settings_list"), btn("💬 Комментарий", "settings_intro_comment")])
+    rows.append([btn("📋 Логи", "admin_logs"), btn("🗄 Бэкап", "admin_backup_now")])
+    if is_super_admin:
+        rows.append([btn("📥 Экспорт", "export_users"), btn("♻️ Восстановить", "admin_restore")])
+    rows.append([btn(BACK, "admin_panel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+def admin_back_keyboard(extra: list | None = None, back: str = "admin_panel") -> InlineKeyboardMarkup:
     rows = list(extra or [])
-    rows.append([InlineKeyboardButton(text="⬅️ В админ-панель", callback_data="admin_panel")])
+    rows.append([btn(BACK if back != "admin_panel" else "← Админ-панель", back)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def blacklist_menu():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="👤 Баны", callback_data="banned_users"),
          InlineKeyboardButton(text="📝 Стоп-слова", callback_data="pub_blacklist")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_panel")]
+        [btn(BACK, "admin_mod")]
     ])
 
 def pub_blacklist_menu(current_page: int = 1, total_pages: int = 1):
@@ -144,7 +142,7 @@ def pub_blacklist_menu(current_page: int = 1, total_pages: int = 1):
         InlineKeyboardButton(text="🗑️ Удалить слово", callback_data="remove_pub_blacklist")
     ])
     
-    keyboard.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="blacklist")])
+    keyboard.append([btn(BACK, "admin_mod")])
     
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
@@ -170,7 +168,7 @@ def auto_phrase_menu(current_page: int = 1, total_pages: int = 1):
         InlineKeyboardButton(text="➕ Добавить фразу", callback_data="add_auto_phrase"),
         InlineKeyboardButton(text="🗑️ Удалить фразу", callback_data="remove_auto_phrase"),
     ])
-    keyboard.append([InlineKeyboardButton(text="⬅️ В админ-панель", callback_data="admin_panel")])
+    keyboard.append([btn(BACK, "admin_mod")])
 
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
@@ -194,7 +192,7 @@ def settings_categories_keyboard(categories: List[str]) -> InlineKeyboardMarkup:
     B = InlineKeyboardButton
     buttons = [B(text=title, callback_data=f"settings_cat_{i}") for i, title in enumerate(categories)]
     keyboard = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
-    keyboard.append([B(text="⬅️ В админ-панель", callback_data="admin_panel")])
+    keyboard.append([btn(BACK, "admin_sys")])
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 def settings_edit_cancel_keyboard(back_callback: str = "settings_list") -> InlineKeyboardMarkup:
@@ -211,14 +209,14 @@ def intro_comment_settings_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="🔗 Кнопка 2: ссылка", callback_data="settings_edit_INTRO_COMMENT_BTN2_URL")],
         [InlineKeyboardButton(text="✏️ Кнопка 3: текст", callback_data="settings_edit_INTRO_COMMENT_BTN3_LABEL")],
         [InlineKeyboardButton(text="🔗 Кнопка 3: ссылка", callback_data="settings_edit_INTRO_COMMENT_BTN3_URL")],
-        [InlineKeyboardButton(text="⬅️ В админ-панель", callback_data="admin_panel")],
+        [btn(BACK, "admin_sys")],
     ])
 
 def broadcast_menu():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📝 Текстовая рассылка", callback_data="broadcast_text")],
         [InlineKeyboardButton(text="📷 Рассылка с фото", callback_data="broadcast_photo")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_panel")]
+        [btn(BACK, "admin_panel")]
     ])
 
 def broadcast_confirm_menu():
@@ -241,7 +239,7 @@ def subscriptions_menu():
         [InlineKeyboardButton(text="➕ Канал", callback_data="add_channel_subscription"),
          InlineKeyboardButton(text="➕ Группа", callback_data="add_group_subscription")],
         [InlineKeyboardButton(text="🔄 Перечитать из БД", callback_data="refresh_subscriptions")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_panel")]
+        [btn(BACK, "admin_mod")]
     ])
 
 def subscription_cancel_menu():
@@ -251,9 +249,9 @@ def subscription_cancel_menu():
 
 def ads_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💰 Прайс-лист", url="https://t.me/smotrmaslyanino_price")],
-        [InlineKeyboardButton(text="🛒 Купить", url="https://t.me/theaugustine")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu")]
+        [InlineKeyboardButton(text="💰 Прайс-лист", url="https://t.me/smotrmaslyanino_price"),
+         InlineKeyboardButton(text="🛒 Заказать", url="https://t.me/theaugustine")],
+        [btn(BACK, "faq")],
     ])
 
 def moderation_keyboard(post_id: int) -> InlineKeyboardMarkup:
@@ -287,7 +285,7 @@ def back_to_previous():
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_to_previous_step")]
     ])
 
-def pagination_keyboard(current_page: int, total_pages: int, list_type: str, back_callback: str = "blacklist"):
+def pagination_keyboard(current_page: int, total_pages: int, list_type: str, back_callback: str = "admin_mod"):
     keyboard = []
     
     nav_buttons = []
@@ -321,7 +319,7 @@ def pending_posts_keyboard(current_page: int, total_pages: int):
     ])
 
     keyboard.append([InlineKeyboardButton(text="🔄 Обновить", callback_data="pending_posts")])
-    keyboard.append([InlineKeyboardButton(text="⬅️ В админ-панель", callback_data="admin_panel")])
+    keyboard.append([btn("← Админ-панель", "admin_panel")])
     
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
@@ -364,7 +362,7 @@ def author_reveal_keyboard(post_id: int, vip_reveals_left: int = 0) -> InlineKey
         rows.append([btn(f"👑 Бесплатно по VIP (осталось {vip_reveals_left})",
                          f"vip_reveal_{post_id}", style=SUCCESS)])
     rows.append([btn("🔓 Расшифровать", f"reveal_author_{post_id}", style=PRIMARY)])
-    rows.append([InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu")])
+    rows.append([InlineKeyboardButton(text="🏠 Меню", callback_data="menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def author_revealed_keyboard(author_id: int | None = None, username: str | None = None) -> InlineKeyboardMarkup:
@@ -378,7 +376,7 @@ def author_revealed_keyboard(author_id: int | None = None, username: str | None 
         rows.append(copy_row)
     return InlineKeyboardMarkup(inline_keyboard=rows + [
         [InlineKeyboardButton(text="✅ Расшифровано", callback_data="disabled")],
-        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu")]
+        [InlineKeyboardButton(text="🏠 Меню", callback_data="menu")]
     ])
 
 
@@ -437,7 +435,7 @@ def resubmit_keyboard(post_id: int, price: int, vip: bool) -> InlineKeyboardMark
     label = "🔁 Отправить снова (VIP, бесплатно)" if vip else f"🔁 Отправить снова с приоритетом · {price} ⭐"
     return InlineKeyboardMarkup(inline_keyboard=[
         [btn(label, f"resubmit_{post_id}", style=PRIMARY)],
-        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu")],
+        [InlineKeyboardButton(text="🏠 Меню", callback_data="menu")],
     ])
 
 
@@ -453,7 +451,7 @@ def vip_keyboard(invoice_link: str | None, active: bool, canceled: bool,
             rows.append([btn("⏸ Отключить автопродление", "vip_renew_off")])
     if shop_button and not active:
         rows.append([shop_button])
-    rows.append([InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu")])
+    rows.append([InlineKeyboardButton(text="🏠 Меню", callback_data="menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

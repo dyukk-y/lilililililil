@@ -36,7 +36,7 @@ from app.advertising_service import (
     BUTTONS_HELP, COMBOS, buttons_count, buttons_markup, hours_label as _hours_label, parse_buttons,
     pin_label as _pin_label, publish_ad, remove_ad, unpin_ad_message,
 )
-from app.auth import is_admin
+from app.auth import AdminOnly, is_admin
 from app.config import TIMEZONE
 from app.database import (
     add_advertising_broadcast,
@@ -470,10 +470,8 @@ async def ad_new(cb: CallbackQuery, state: FSMContext):
     await _start_master(cb, state)
 
 
-@router.message(Command("post"))
+@router.message(Command("post"), AdminOnly())
 async def admin_post_command(msg: Message, state: FSMContext):
-    if not _is_admin(msg):
-        return await msg.answer("🚫 У вас нет доступа к этой команде.")
     await _start_master(msg, state)
 
 

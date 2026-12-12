@@ -82,27 +82,9 @@ DROP_PENDING_UPDATES = os.getenv("DROP_PENDING_UPDATES", "false").lower() in ("1
 
 
 async def _set_commands() -> None:
-    """Меню команд в Telegram (кнопка «/» рядом с полем ввода)."""
-    from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeChat
-    from app.config import ADMINS
-    user_commands = [
-        BotCommand(command="start", description="Главное меню"),
-        BotCommand(command="help", description="Как пользоваться ботом"),
-        BotCommand(command="cancel", description="Отменить текущее действие"),
-    ]
-    try:
-        await bot.set_my_commands(user_commands, scope=BotCommandScopeAllPrivateChats())
-        admin_commands = user_commands + [
-            BotCommand(command="admin", description="Админ-панель"),
-            BotCommand(command="post", description="Рекламный пост"),
-        ]
-        for admin_id in ADMINS:
-            try:
-                await bot.set_my_commands(admin_commands, scope=BotCommandScopeChat(chat_id=admin_id))
-            except Exception:
-                pass  # админ ещё не писал боту
-    except Exception:
-        logger.warning("Не удалось установить меню команд", exc_info=True)
+    """Меню команд: пользователям — только базовые, админам — служебные лично."""
+    from app.bot_commands import setup_commands
+    await setup_commands(bot)
 
 
 async def _ai_startup_report() -> None:

@@ -26,3 +26,21 @@ def is_admin(user_id: int) -> bool:
     значение переменной окружения ADMINS.
     """
     return user_id in ADMINS or user_id in admin_ids_from_environment()
+
+
+try:
+    from aiogram.filters import BaseFilter
+except Exception:  # pragma: no cover
+    BaseFilter = object
+
+
+class AdminOnly(BaseFilter):
+    """Фильтр для служебных команд (/admin, /post, /ai, /ban, …).
+
+    Для обычного пользователя обработчик просто не срабатывает, и сообщение
+    уходит в общий «страховочный» обработчик — как любая незнакомая команда.
+    Так пользователь не узнаёт, что служебные команды вообще существуют."""
+
+    async def __call__(self, event) -> bool:
+        user = getattr(event, "from_user", None)
+        return bool(user) and is_admin(user.id)

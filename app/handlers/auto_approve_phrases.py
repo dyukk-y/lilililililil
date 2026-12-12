@@ -28,8 +28,9 @@ async def show_auto_phrase_page(cb: CallbackQuery, page: int):
     total_pages = (total + 9) // 10 or 1
 
     if not phrases:
-        text = "🔑 <b>Список ключевых фраз пуст</b>"
-        return await cb.message.edit_text(text, parse_mode='HTML', reply_markup=admin_menu(cb.from_user.id in SUPER_ADMINS))
+        text = ("🔑 <b>Ключевые фразы</b>\n\n"
+                "Список пуст. Посты с такими фразами одобряются автоматически.")
+        return await cb.message.edit_text(text, parse_mode='HTML', reply_markup=auto_phrase_menu())
 
     lines = [
         f"🔑 <b>Ключевые фразы для автопубликации (стр. {page}/{total_pages}):</b>\n",

@@ -346,20 +346,13 @@ async def admins_page(cb: CallbackQuery):
         return await cb.answer("🚫 Вы заблокированы.", show_alert=True)
     
     text = (
-        "👥 <b>Администраторы проекта</b>\n\n"
-        "📱 <b>Контакты для связи:</b>\n"
-        "• @theaugustine\n"
-        "• @nekon4il\n\n"
-        "⏰ <b>Время работы:</b>\n"
-        "• Пн-Пт: 10:00 - 23:00\n"
-        "• Сб-Вс: 12:00 - 00:00\n\n"
-        "📞 <b>По вопросам:</b>\n"
-        "• Публикации постов\n"
-        "• Модерации\n"
-        "• Рекламы\n"
-        "• Технических проблем\n\n"
-        "✉️ <b>Пишите нам, мы всегда на связи!</b>"
+        "👥 <b>Связаться с нами</b>\n\n"
+        "<blockquote>@theaugustine\n@nekon4il</blockquote>\n"
+        "<b>Когда отвечаем</b>\n"
+        "Пн–Пт · 10:00–23:00\n"
+        "Сб–Вс · 12:00–00:00\n\n"
+        "<i>Пишите по любым вопросам: публикации, модерация, реклама, сбои.</i>"
     )
-    
-    await cb.message.edit_text(text, parse_mode='HTML', reply_markup=admins_keyboard())
+    from app.tg_ui import show_screen
+    await show_screen(cb.message, text, reply_markup=admins_keyboard())
 

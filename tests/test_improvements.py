@@ -91,9 +91,20 @@ async def test_rich_message_falls_back_to_plain_html(app_ready, fake):
 async def test_admin_panel_is_compact(app_ready, fake):
     await app_ready.feed_update(bot, H.message_update(ADMIN_ID, "/admin"))
     markup = fake.of("SendMessage")[-1].reply_markup
-    assert len(markup.inline_keyboard) <= 9
+    assert len(markup.inline_keyboard) <= 4
     callbacks = {b.callback_data for row in markup.inline_keyboard for b in row}
-    assert {"pending_posts", "admin_ai_stats", "settings_list", "broadcast"} <= callbacks
+    assert {"pending_posts", "admin_stats", "broadcast", "admin_mod", "admin_sys"} <= callbacks
+
+    def cbs():
+        m = next(c for c in reversed(fake.calls)
+                 if type(c).__name__ in ("EditMessageText", "SendMessage")).reply_markup
+        return {b.callback_data for row in m.inline_keyboard for b in row}
+
+    await app_ready.feed_update(bot, H.callback_update(ADMIN_ID, "admin_mod"))
+    assert {"admin_ai_stats", "auto_phrase_list", "banned_users", "pub_blacklist",
+            "manage_subscriptions", "admin_panel"} <= cbs()
+    await app_ready.feed_update(bot, H.callback_update(ADMIN_ID, "admin_sys"))
+    assert {"admin_logs", "admin_backup_now", "admin_panel"} <= cbs()
 
 
 async def test_settings_categories_navigation_and_edit(app_ready, fake):

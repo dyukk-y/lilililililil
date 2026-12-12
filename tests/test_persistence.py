@@ -100,4 +100,4 @@ async def test_restore_via_admin_panel(app_ready, fake, monkeypatch):
 
 async def test_restore_forbidden_for_regular_user(app_ready, fake):
     await app_ready.feed_update(bot, H.message_update(8802, "/restore"))
-    assert "только главный" in fake.of("SendMessage")[-1].text
+    assert "Не совсем понял" in fake.of("SendMessage")[-1].text

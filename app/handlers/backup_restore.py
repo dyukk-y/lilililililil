@@ -9,6 +9,7 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from app.auth import AdminOnly
 from app.config import SUPER_ADMINS
 from app.persistence import TELEGRAM_DOWNLOAD_LIMIT, owner_id, push_backup, restore_from_bytes
 from app.states import BackupRestoreState
@@ -46,7 +47,7 @@ async def _ask_file(message: Message, state: FSMContext) -> None:
     )
 
 
-@router.message(Command("restore"))
+@router.message(Command("restore"), AdminOnly())
 async def restore_command(msg: Message, state: FSMContext):
     if not can_restore(msg.from_user.id):
         return await msg.answer("🚫 Восстанавливать базу может только главный администратор.")

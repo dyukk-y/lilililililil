@@ -5,7 +5,8 @@ from datetime import datetime
 import aiosqlite
 
 from app.loader import bot, logger
-from app.auth import is_admin as _is_admin
+from aiogram.filters import Command
+from app.auth import AdminOnly, is_admin as _is_admin
 from app.config import (
     ADMINS, DB_NAME,
 )
@@ -19,10 +20,8 @@ from app.utils import h
 router = Router()
 
 # ================== COMMANDS FOR ADMINS ==================
-@router.message(F.text.startswith("/ban"))
+@router.message(Command("ban"), AdminOnly())
 async def ban_command(msg: Message):
-    if not _is_admin(msg.from_user.id):
-        return
     
     parts = (msg.text or "").split(maxsplit=2)
     if parts and parts[0].split("@", 1)[0] != "/ban":
@@ -75,10 +74,8 @@ async def ban_command(msg: Message):
     except ValueError:
         await msg.answer("❌ Неверный формат ID пользователя. ID должен быть числом.")
 
-@router.message(F.text.startswith("/unban"))
+@router.message(Command("unban"), AdminOnly())
 async def unban_command(msg: Message):
-    if not _is_admin(msg.from_user.id):
-        return
     
     parts = (msg.text or "").split()
     if parts and parts[0].split("@", 1)[0] != "/unban":
@@ -158,7 +155,7 @@ async def show_banned_users_page(cb: CallbackQuery, page: int):
     await cb.message.edit_text(
         text, 
         parse_mode='HTML', 
-        reply_markup=pagination_keyboard(page, total_pages, "banned", "blacklist")
+        reply_markup=pagination_keyboard(page, total_pages, "banned", "admin_mod")
     )
 
 @router.callback_query(F.data.startswith("banned_page_"))

@@ -245,8 +245,8 @@ async def notify_author_published(post_id: int, user_id: int, channel_message_id
     try:
         await send_with_effect(
             bot, user_id,
-            f"🎉 <b>Ваш пост #{post_id} опубликован!</b>\n\n"
-            "Хотите, чтобы его увидело больше людей? Закрепите пост вверху канала.",
+            f"🎉 <b>Пост #{post_id} опубликован</b>\n\n"
+            "<i>Хотите больше просмотров? Закрепите пост вверху канала.</i>",
             parse_mode="HTML",
             reply_markup=published_author_keyboard(post_id, link),
         )
@@ -422,8 +422,8 @@ async def reject_post(post_id: int, moderator_id: Optional[int] = None, reason: 
     else:
         try:
             text = (
-                f"❌ <b>Пост #{post_id} отклонён.</b>\n\n"
-                f"📝 Причина: {escape(reason or 'Не указана')}"
+                f"❌ <b>Пост #{post_id} отклонён</b>\n\n"
+                f"<blockquote>Причина: {escape(reason or 'не указана')}</blockquote>"
             )
             markup = None
             if offer_resubmit:
@@ -1270,7 +1270,7 @@ async def delete_published_post(post_id: int, reason: str, decided_by: Optional[
     try:
         await bot.send_message(
             user_id,
-            f"🗑 Ваш пост был удалён из канала по заявке.\n\n📝 <b>Причина:</b> {h(reason)}",
+            f"🗑 <b>Ваш пост удалён из канала</b>\n\n<blockquote>Причина: {h(reason)}</blockquote>",
             parse_mode="HTML",
         )
     except Exception as e:

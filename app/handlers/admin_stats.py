@@ -5,7 +5,8 @@ from datetime import datetime
 
 import aiosqlite
 
-from app.auth import is_admin as _is_admin
+from aiogram.filters import Command
+from app.auth import AdminOnly, is_admin as _is_admin
 from app.config import (
     ADMINS, SUPER_ADMINS, DB_NAME, REQUIRED_SUBSCRIPTIONS, TIMEZONE,
 )
@@ -31,11 +32,9 @@ def _llm_state() -> str:
     return "вкл" if llm.enabled() else "выкл"
 
 
-@router.message(F.text == "/ai", F.chat.type == "private")
+@router.message(Command("ai"), F.chat.type == "private", AdminOnly())
 async def ai_check(msg: Message):
     """Проверка подключения ИИ-модератора (только для админов)."""
-    if not _is_admin(msg.from_user.id):
-        return
     from app import config, llm
     wait = await msg.answer("⏳ Проверяю ИИ…")
     ok, info = await llm.ping()
@@ -172,7 +171,7 @@ async def show_admin_logs(cb: CallbackQuery):
         text = "\n".join(text_lines)
     
     await cb.message.edit_text(text, parse_mode='HTML', reply_markup=admin_back_keyboard([
-        [InlineKeyboardButton(text="🔄 Обновить", callback_data="admin_logs")]]))
+        [InlineKeyboardButton(text="🔄 Обновить", callback_data="admin_logs")]], back="admin_sys"))
 
 # ================== РЕЗЕРВНОЕ КОПИРОВАНИЕ ==================
 @router.callback_query(F.data == "admin_backup_now")
@@ -273,7 +272,7 @@ async def admin_ai_stats(cb: CallbackQuery):
         + "<footer>Модель учится на решениях модераторов и сама посты не публикует.</footer>"
     )
     await edit_rich(cb.message, rich, text, reply_markup=admin_back_keyboard([
-        [InlineKeyboardButton(text="🧠 Переобучить сейчас", callback_data="admin_ai_retrain")]]))
+        [InlineKeyboardButton(text="🧠 Переобучить сейчас", callback_data="admin_ai_retrain")]], back="admin_mod"))
 
 
 @router.callback_query(F.data == "admin_ai_retrain")

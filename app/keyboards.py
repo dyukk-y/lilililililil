@@ -98,6 +98,7 @@ def admin_moderation_menu():
         [btn("🤖 ИИ и автопилот", "admin_ai_stats"), btn("🔑 Фразы", "auto_phrase_list")],
         [btn("👤 Баны", "banned_users"), btn("📝 Стоп-слова", "pub_blacklist")],
         [btn("💳 Обязательные подписки", "manage_subscriptions")],
+        [btn("♻️ Перепроверить отклонённые", "admin_recheck")],
         [btn(BACK, "admin_panel")],
     ])
 

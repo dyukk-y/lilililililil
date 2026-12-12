@@ -419,6 +419,50 @@ async def force_publish_command(msg: Message):
     await msg.answer("\n".join(lines))
 
 
+def _recheck_report(days: int, r: dict) -> str:
+    if not r["total"]:
+        return f"♻️ За {days} дн. автоматически отклонённых постов нет."
+    lines = [f"♻️ <b>Перепроверка за {days} дн.</b>\n",
+             f"<blockquote>Проверено · <b>{r['total']}</b>\n"
+             f"✅ Опубликовано / в очереди · <b>{r['published']}</b>\n"
+             f"👀 На решение модераторам · <b>{r['manual']}</b>\n"
+             f"❌ Отклонено снова · <b>{r['rejected']}</b></blockquote>"]
+    if r["ids_published"]:
+        lines.append("Опубликованы: " + ", ".join(f"#{i}" for i in r["ids_published"][:40]))
+    if r["ids_manual"]:
+        lines.append("У модераторов: " + ", ".join(f"#{i}" for i in r["ids_manual"][:40]))
+    lines.append("\n<i>Авторы опубликованных постов получат уведомление. Повторно отклонённым "
+                 "ничего не придёт; если не согласны — /publish номер.</i>")
+    return "\n".join(lines)
+
+
+async def _run_recheck(message: Message, days: int) -> None:
+    wait = await message.answer(f"⏳ Перепроверяю отклонённые посты за {days} дн.…")
+    r = await recheck_auto_rejected(days)
+    text = _recheck_report(days, r)
+    try:
+        await message.bot.edit_message_text(chat_id=wait.chat.id, message_id=wait.message_id,
+                                            text=text, parse_mode="HTML")
+    except Exception:
+        await message.answer(text, parse_mode="HTML")
+
+
+@router.message(Command("recheck"), AdminOnly())
+async def recheck_command(msg: Message):
+    """/recheck [дней] — перепроверить автоматически отклонённые посты новой модерацией."""
+    parts = (msg.text or "").split()
+    days = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 7
+    await _run_recheck(msg, max(1, min(days, 60)))
+
+
+@router.callback_query(F.data == "admin_recheck")
+async def recheck_button(cb: CallbackQuery):
+    if not _is_admin(cb.from_user.id):
+        return await cb.answer("🚫 Только для администраторов.", show_alert=True)
+    await cb.answer()
+    await _run_recheck(cb.message, 7)
+
+
 @router.callback_query(F.data == "noop")
 async def noop(cb: CallbackQuery):
     await cb.answer()

@@ -82,10 +82,18 @@ async def test_timeout_autopilot_publishes_or_rejects(app_ready, fake, model):
     model["p"] = 0.5
     pid_bad = await _new(7005)
     await route_new_post(pid_bad)
-    model["p"] = 0.3   # «скорее нет»
+    model["p"] = 0.3   # «скорее нет» — это ещё не повод отклонять
     await _expire(pid_bad)
     await _handle_expired_review(pid_bad)
-    assert await _status(pid_bad) == "rejected"
+    assert await _status(pid_bad) == "approved"
+
+    model["p"] = 0.5
+    pid_sure_bad = await _new(7007)
+    await route_new_post(pid_sure_bad)
+    model["p"] = 0.05  # модель уверена, что такое отклоняют — решают люди, не автоотказ
+    await _expire(pid_sure_bad)
+    await _handle_expired_review(pid_sure_bad)
+    assert await _status(pid_sure_bad) == "moderation"
 
 
 async def test_moderator_decision_wins_over_autopilot(app_ready, fake, model):

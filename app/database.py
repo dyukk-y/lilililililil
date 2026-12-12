@@ -2490,3 +2490,26 @@ async def revive_rejected_post(post_id: int) -> bool:
         )
         await db.commit()
         return cur.rowcount == 1
+
+
+async def get_auto_rejected_posts(days: int) -> List[int]:
+    """Посты, отклонённые автоматически (не человеком) за последние days дней.
+    Предложенные через Telegram посты не берём — их уже вернули автору."""
+    cutoff = (datetime.now(TIMEZONE).replace(tzinfo=None) - timedelta(days=days)).isoformat()
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT id FROM posts WHERE status='rejected' AND COALESCE(moderator_id,0)=0 "
+            "AND time>=? AND COALESCE(source,'bot')!='suggested' ORDER BY id",
+            (cutoff,))
+        return [r[0] for r in await cur.fetchall()]
+
+
+async def reopen_rejected_post(post_id: int) -> bool:
+    """Возвращает отклонённый пост на проверку (статус moderation)."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "UPDATE posts SET status='moderation', reject_reason=NULL, moderator_id=NULL, moderation_time=NULL "
+            "WHERE id=? AND status='rejected'",
+            (post_id,))
+        await db.commit()
+        return cur.rowcount == 1

@@ -164,3 +164,10 @@ async def test_full_autopilot_off_keeps_manual_flow(app_ready, fake, full):
     pid = await _new(9508, "🧑 продам велосипед, кто купит")
     await route_new_post(pid)
     assert await _status(pid) != "rejected" or "покупке" not in (await _reason(pid) or "")
+
+
+async def test_photo_with_short_caption_is_valid():
+    from app.validators import validate_post_text
+    assert validate_post_text("👩 кто это?", has_photo=True)[0]
+    assert validate_post_text("🧑 расскажите", has_photo=True)[0]
+    assert not validate_post_text("👩 кто это?")[0]  # без фото нужно больше слов

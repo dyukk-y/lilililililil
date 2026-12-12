@@ -64,11 +64,15 @@ def text_decision(decision) -> Optional[str]:
 
 
 def timeout_should_publish(text: str, ai_score: Optional[int]) -> bool:
-    """Решение по тексту, на который модератор не ответил вовремя."""
+    """Модератор не ответил вовремя. Публикуем, если нет явного нарушения
+    правил и обученная модель не уверена, что такое отклоняют. Раньше пост
+    отклонялся, если модель не была уверена в одобрении, — и обычные посты
+    массово получали отказ только потому, что модераторы не успели."""
+    from app.rules_check import check_text
+    if check_text(text or ""):
+        return False
     p = ai_learning.predict(text or "")
-    if p is not None:
-        return p >= TIMEOUT_PUBLISH_PROB
-    return (ai_score or 0) >= TIMEOUT_MIN_SCORE
+    return p is None or p > AUTO_REJECT_PROB
 
 
 async def is_trusted_author(user_id: int) -> bool:
@@ -98,20 +102,20 @@ def full_decision(text: str, ocr_text: str, decision, media_reject: Optional[str
                   media_unverifiable: bool) -> tuple[str, Optional[str]]:
     """('publish' | 'reject' | 'manual', причина отказа для автора).
 
-    Маты, оскорбления, спам, повторы и бессмыслица уже отсеяны при приёме
-    поста. Здесь — правила канала, проверка фото и обученная модель."""
+    Отказ — ТОЛЬКО за явное нарушение правил канала (возраст до 14,
+    вещества, питбайкеры) или запрещённое фото. Сомнения локальных моделей
+    (похожесть на плохие примеры, низкая оценка обученной модели) — это
+    'manual': финальное слово за ИИ-модератором, а если его нет — за человеком.
+    Раньше такие сомнения сразу отклоняли пост, и в канал не проходили
+    обычные посты."""
     from app.rules_check import check_text
     rule = check_text(text) or (check_text(ocr_text) if ocr_text else None)
     if rule:
         return "reject", rule
     if media_reject:
         return "reject", media_reject
-    if decision.learned is not None and decision.learned <= AUTO_REJECT_PROB:
-        # Обученная модель может ошибаться — сомнительный пост решает человек,
-        # а не отклоняется вслепую.
-        return "manual", None
-    if decision.blocked:
-        return "reject", AUTO_REJECT_REASON
     if media_unverifiable:
+        return "manual", None
+    if decision.blocked or (decision.learned is not None and decision.learned <= AUTO_REJECT_PROB):
         return "manual", None
     return "publish", None

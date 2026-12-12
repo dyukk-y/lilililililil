@@ -321,3 +321,50 @@ async def test_publish_command_for_old_rejections(app_ready, fake, ai):
     await app_ready.feed_update(bot, H.message_update(9693, "/start"))
     await app_ready.feed_update(bot, H.message_update(9693, f"/publish {pid}"))
     assert "Не совсем понял" in fake.of("SendMessage")[-1].text
+
+
+async def test_local_doubts_do_not_reject_when_ai_approves(app_ready, fake, ai, monkeypatch):
+    """Раньше «сомнение» локальной модели сразу отклоняло пост. Теперь, если
+    ИИ одобрил, пост публикуется."""
+    from app import decision_engine, services
+    real = decision_engine.evaluate
+
+    async def doubtful(*a, **k):
+        import dataclasses
+        d = await real(*a, **k)
+        return dataclasses.replace(d, blocked=True, learned=0.01)
+    monkeypatch.setattr(services, "evaluate", doubtful)
+    ai["answer"] = '{"verdict": "ok", "rule": "", "reason": ""}'
+    _, status = await _route(9720, "👩 работает завтра каток в мамоново?")
+    assert status == "approved"
+
+
+async def test_recheck_restores_wrongly_rejected(app_ready, fake, ai):
+    from app.database import get_post_status
+    from app.loader import bot
+    from tests.conftest import ADMIN_ID
+    ai["answer"] = '{"verdict": "reject", "rule": "insult", "reason": "плохо"}'
+    good, s1 = await _route(9721, "👩 Расскажите про Алину Старшинскую")
+    bad, s2 = await _route(9722, "🧑 кто знает этого урода с остановки")
+    assert s1 == s2 == "rejected"
+
+    answers = {good: '{"verdict": "ok", "rule": "", "reason": ""}',
+               bad: '{"verdict": "reject", "rule": "insult", "reason": "оскорбление"}'}
+
+    async def per_post(messages, vision=False, quiet=False):
+        text = messages[-1]["content"]
+        return answers[good] if "Алину" in text else answers[bad]
+    from app import llm
+    llm_chat = llm._chat
+    llm._chat = per_post
+    try:
+        before = len([c for c in fake.of("SendMessage") if int(c.chat_id) == 9722])
+        await app_ready.feed_update(bot, H.message_update(ADMIN_ID, "/recheck 3"))
+    finally:
+        llm._chat = llm_chat
+    assert await get_post_status(good) in ("approved", "published")
+    assert await get_post_status(bad) == "rejected"
+    # Повторно отклонённому автору ничего не пришло
+    assert len([c for c in fake.of("SendMessage") if int(c.chat_id) == 9722]) == before
+    report = fake.of("EditMessageText")[-1].text
+    assert "Перепроверка" in report and f"#{good}" in report

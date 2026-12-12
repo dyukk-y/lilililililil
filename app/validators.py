@@ -73,8 +73,10 @@ def validate_post_text(text: str, has_photo: bool = False) -> tuple[bool, str]:
     # Считаем словами только токены, содержащие буквы — обязательный эмодзи
     # 🧑/👩 не должен засчитываться как "слово".
     word_count = len([w for w in text.split() if any(ch.isalpha() for ch in w)])
-    if word_count < 3:
-        return False, "✏️ Чуть подробнее, пожалуйста: нужно хотя бы 3 слова."
+    # С фото достаточно короткой подписи («кто это?», «расскажите»).
+    if word_count < (1 if has_photo else 3):
+        return False, ("✏️ Добавьте к фото пару слов — например, «кто это?»" if has_photo
+                       else "✏️ Чуть подробнее, пожалуйста: нужно хотя бы 3 слова.")
 
     if not starts_with_person_emoji(text):
         return False, missing_emoji_message()

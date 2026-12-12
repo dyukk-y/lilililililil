@@ -47,7 +47,7 @@ _ACTIONS = {
     "export_users", "admin_restore", "admin_ai_retrain", "broadcast", "add_pub_blacklist",
     "remove_pub_blacklist", "add_auto_phrase", "remove_auto_phrase", "admin_ad_post",
     "add_channel_subscription", "add_group_subscription", "remove_subscription",
-    "settings_intro_comment", "vip_renew_off", "vip_renew_on", "cancel_action",
+    "settings_intro_comment", "vip_renew_off", "vip_renew_on", "cancel_action", "admin_recheck",
 }
 
 

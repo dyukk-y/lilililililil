@@ -384,7 +384,7 @@ async def _publish_suggested(post_id: int, dm_chat_id: int, dm_message_id: int,
 
 
 async def reject_post(post_id: int, moderator_id: Optional[int] = None, reason: str = "",
-                      offer_resubmit: bool = False) -> bool:
+                      offer_resubmit: bool = False, silent: bool = False) -> bool:
     """Атомарно отклоняет пост и выполняет общие побочные действия.
 
     Все точки отклонения (модератор, админ, приоритетная заявка и таймаут)
@@ -407,6 +407,11 @@ async def reject_post(post_id: int, moderator_id: Optional[int] = None, reason: 
         return False
 
     user_id = post[1]
+    if silent:
+        # Повторный отказ при перепроверке: автор и админы уже знают об отказе,
+        # доверие автора второй раз не снижаем.
+        await _disable_moderator_card(post_id, "rejected")
+        return True
     try:
         await record_ai_feedback(post_id, "rejected", -5.0)
     except Exception:
@@ -642,7 +647,7 @@ async def process_new_post_manual_review(post_id: int, manual_reason: str = "",
     await log("manual_review_required", f"post #{post_id} requires manual review: {manual_reason}")
 
 
-async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
+async def route_new_post(post_id: int, photo_checked: bool = False, recheck: bool = False) -> None:
     """Единый production decision engine. Жёсткие проверки выполняются до
     этой функции; здесь принимается только маршрут auto/manual."""
     post = await get_post_by_id(post_id)
@@ -669,15 +674,16 @@ async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
                 await db.execute("UPDATE posts SET photo_hash=?, ocr_text=? WHERE id=?", (phash, ocr_text[:3000], post_id))
                 await db.commit()
             if not ocr_ok:
+                # Слова вроде «цена»/«реклама» на скриншоте — не повод для
+                # отказа: распознанный текст увидит ИИ-модератор.
                 media_ok = False
-                media_reject = "На фото есть рекламный текст."
             recent = await get_recent_photo_hashes(phash)
             if any(phash_distance(phash, old) <= 4 for old in recent if old):
                 # Повтор фотографии в течение 72 часов не запрещаем навсегда,
                 # но отправляем человеку для проверки. После окна повтор разрешён.
                 media_ok = False
                 media_reason = "фото уже встречалось недавно"
-                media_reject = "Это фото уже присылали недавно."
+                media_unverifiable = True  # повтор фото решает человек
             detector_ok = await asyncio.to_thread(photo_detector_available)
             if not detector_ok:
                 media_ok = False
@@ -742,8 +748,9 @@ async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
     if get_setting("AUTOPILOT_FULL"):
         verdict, why = autopilot.full_decision(text, ocr_text, decision, media_reject, media_unverifiable)
         if verdict in ("publish", "manual"):
-            # Правила пройдены — финальное слово за ИИ-модератором (если
-            # подключён). Сбой ИИ = None, решение правил остаётся в силе.
+            # Явных нарушений нет — финальное слово за ИИ-модератором (если
+            # подключён). Он видит текст и распознанный текст с фото.
+            # Сбой ИИ = None, тогда остаётся решение правил.
             from app import llm
             ai = await llm.moderate(text, ocr_text, has_photo=bool(photo))
             if ai:
@@ -753,16 +760,20 @@ async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
                                       f"{final_reason}; ИИ-модератор: {ai_verdict} ({ai_reason})", ocr_text)
                 if ai_verdict == "reject":
                     verdict, why = "reject", ai_reason or autopilot.AUTO_REJECT_REASON
-                elif ai_verdict == "unsure" and verdict == "publish":
+                elif ai_verdict == "unsure":
                     verdict = "manual"
                     final_reason += f"; ИИ-модератор сомневается: {ai_reason}"
+                else:
+                    # ИИ одобрил: сомнения локальных моделей снимаются. Человеку
+                    # уходит только фото, которое не удалось проверить, или повтор фото.
+                    verdict = "manual" if media_unverifiable else "publish"
         if verdict == "publish":
             await log("autopilot_full", f"post #{post_id}: одобрен")
             await process_new_post(post_id)
             return
         if verdict == "reject":
             await log("autopilot_full", f"post #{post_id}: отклонён — {why}")
-            await reject_post(post_id, moderator_id=None, reason=why)
+            await reject_post(post_id, moderator_id=None, reason=why, silent=recheck)
             return
         # verdict == "manual": фото не удалось проверить или ИИ сомневается —
         # решает человек (текст — в течение AUTOPILOT_DECIDE_HOURS).
@@ -782,7 +793,7 @@ async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
             return
         if verdict == "reject":
             await log("autopilot", f"post #{post_id}: автоотказ (модель {decision.learned:.0%})")
-            await reject_post(post_id, moderator_id=None, reason=autopilot.AUTO_REJECT_REASON)
+            await reject_post(post_id, moderator_id=None, reason=autopilot.AUTO_REJECT_REASON, silent=recheck)
             return
     elif autopilot.photo_allowed(decision, media_ok) and await autopilot.is_trusted_author(user_id):
         await log("autopilot", f"post #{post_id}: фото доверенного автора {user_id} — в очередь")
@@ -848,10 +859,8 @@ async def _handle_expired_review(post_id: int) -> None:
                 if await has_pending_priority(post_id):
                     await publish_post(post_id, moderator_id=0)
             return
-        ok = await reject_post(post_id, moderator_id=None, reason=autopilot.AUTO_REJECT_REASON)
-        if ok:
-            await log("autopilot", f"post #{post_id}: модератор не ответил — автопилот отклонил")
-        return
+        # Сомнительный пост не отклоняем сразу — модераторы получают обычный
+        # полный срок (ниже).
 
     if not photo:
         # Автопилот выключили, пока пост ждал короткий срок: даём модераторам
@@ -1457,3 +1466,36 @@ async def deletion_expiry_loop() -> None:
         except Exception:
             logger.exception("Ошибка в цикле проверки истёкших заявок на удаление")
         await asyncio.sleep(300)
+
+
+async def recheck_auto_rejected(days: int = 7) -> dict:
+    """Заново прогоняет автоматически отклонённые посты через текущую
+    модерацию. Прошедшие публикуются (автор получит «опубликован»),
+    сомнительные уходят людям, снова отклонённые остаются отклонёнными —
+    без повторного уведомления автора."""
+    from app.database import get_auto_rejected_posts, reopen_rejected_post
+    result = {"total": 0, "published": 0, "manual": 0, "rejected": 0, "ids_published": [], "ids_manual": []}
+    for post_id in await get_auto_rejected_posts(days):
+        if not await reopen_rejected_post(post_id):
+            continue
+        result["total"] += 1
+        try:
+            await route_new_post(post_id, recheck=True)
+        except Exception:
+            logger.exception("Перепроверка поста #%s завершилась ошибкой", post_id)
+        post = await get_post_by_id(post_id)
+        status = post[5] if post else "rejected"
+        if status in ("approved", "publishing", "published"):
+            result["published"] += 1
+            result["ids_published"].append(post_id)
+            try:
+                await adjust_user_trust(post[1], 5.0)  # вернуть доверие, снятое за ошибочный отказ
+            except Exception:
+                pass
+        elif status == "moderation":
+            result["manual"] += 1
+            result["ids_manual"].append(post_id)
+        else:
+            result["rejected"] += 1
+    await log("recheck", f"перепроверка за {days} дн.: {result}")
+    return result

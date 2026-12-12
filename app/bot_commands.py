@@ -20,6 +20,7 @@ ADMIN_COMMANDS = [
     BotCommand(command="admin", description="Админ-панель"),
     BotCommand(command="post", description="Рекламный пост"),
     BotCommand(command="publish", description="Опубликовать отклонённый: /publish 24"),
+    BotCommand(command="recheck", description="Перепроверить автоотказы: /recheck 7"),
     BotCommand(command="ai", description="Проверить ИИ-модератора"),
     BotCommand(command="ban", description="Заблокировать: /ban id причина"),
     BotCommand(command="unban", description="Разблокировать: /unban id"),

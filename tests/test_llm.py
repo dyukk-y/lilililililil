@@ -162,11 +162,20 @@ async def test_vision_off_photo_without_nudenet_waits_for_human(app_ready, fake,
 
 async def test_vision_ping(app_ready, fake, photo_env):
     from app import llm
-    photo_env["vision"] = '{"verdict": "ok", "reason": ""}'
+    photo_env["vision"] = "Зелёный"
     assert (await llm.ping_vision())[0] is True
     photo_env["vision"] = None  # модель ответила ошибкой — например, не принимает фото
     ok, info = await llm.ping_vision()
     assert ok is False and "не принимает" in info
+
+
+async def test_vision_ping_detects_blind_model(app_ready, fake, photo_env):
+    """API принял картинку, но модель её не видит и отвечает вслепую —
+    это НЕ считается зрением."""
+    from app import llm
+    photo_env["vision"] = '{"verdict": "ok", "reason": ""}'
+    ok, info = await llm.ping_vision()
+    assert ok is False and "не видит" in info
 
 
 
@@ -177,14 +186,39 @@ async def test_startup_check_enables_vision_automatically(app_ready, fake, ai, m
     monkeypatch.setattr(config, "LLM_VISION_KEY", config.LLM_API_KEY)
     monkeypatch.setattr(llm, "_auto_vision_model", None)
     ai["answer"] = '{"verdict": "ok", "reason": ""}'
-    ai["vision"] = '{"verdict": "ok", "reason": ""}'
+    ai["vision"] = "зелёный"
     report = await llm.startup_check()
-    assert "включена автоматически" in report and llm.vision_enabled()
+    assert "видит фото" in report and llm.vision_enabled()
+
+    ai["vision"] = '{"verdict": "ok", "reason": ""}'  # принимает, но не видит
+    report = await llm.startup_check()
+    assert "не видит" in report and not llm.vision_enabled()
 
     ai["vision"] = None  # модель фото не принимает
-    monkeypatch.setattr(llm, "_auto_vision_model", None)
     report = await llm.startup_check()
     assert "не принимает фото" in report and not llm.vision_enabled()
+
+
+async def test_ai_command_matches_startup_report(app_ready, fake, ai, monkeypatch):
+    """/ai и отчёт при запуске говорят одно и то же про фото."""
+    from app import config, llm
+    from tests.conftest import ADMIN_ID
+    from app.loader import bot
+    monkeypatch.setattr(config, "LLM_VISION_MODEL", "")
+    monkeypatch.setattr(config, "LLM_VISION_URL", config.LLM_API_URL)
+    monkeypatch.setattr(config, "LLM_VISION_KEY", config.LLM_API_KEY)
+    monkeypatch.setattr(llm, "_auto_vision_model", None)
+    ai["answer"] = '{"verdict": "ok", "reason": ""}'
+
+    async def fake_ping():
+        return True, "работает, ответ за 0.1 с"
+    monkeypatch.setattr(llm, "ping", fake_ping)
+    ai["vision"] = "зелёный"
+    await app_ready.feed_update(bot, H.message_update(ADMIN_ID, "/ai"))
+    assert "✅ Фото: видит фото" in fake.of("EditMessageText")[-1].text
+    ai["vision"] = '{"verdict": "ok", "reason": ""}'
+    await app_ready.feed_update(bot, H.message_update(ADMIN_ID, "/ai"))
+    assert "не видит" in fake.of("EditMessageText")[-1].text
 
 
 async def test_startup_check_reports_dead_ai(app_ready, fake, ai):

@@ -38,16 +38,15 @@ async def ai_check(msg: Message):
     from app import config, llm
     wait = await msg.answer("⏳ Проверяю ИИ…")
     ok, info = await llm.ping()
-    v_ok, v_info = await llm.ping_vision()
+    v_ok, v_info = await llm.detect_vision() if ok else (False, "не проверялось")
+    photo_line = (f"✅ Фото: {h(v_info)} — ИИ проверяет и сами фото\n" if v_ok
+                  else f"ℹ️ Фото: {h(v_info)} — проверяют NudeNet и текст на фото\n")
     await msg.bot.edit_message_text(
         chat_id=msg.chat.id, message_id=wait.message_id,
         text=f"{'✅' if ok else '❌'} <b>ИИ-модератор:</b> {h(info)}\n\n"
         f"Адрес: <code>{h(config.LLM_API_URL or '—')}</code>\n"
         f"Модель: <code>{h(config.LLM_MODEL)}</code>\n"
-        + (f"{'✅' if v_ok else '❌'} Фото: <code>{h(config.LLM_VISION_MODEL)}</code> — {h(v_info)}\n"
-           if config.LLM_VISION_MODEL
-           else "Фото: NudeNet + текст на фото (DeepSeek изображения не видит)\n")
-        + 
+        + photo_line +
         f"Проверка постов: {'вкл' if get_setting('LLM_MODERATION') else 'выкл'} "
         "(⚙️ Настройки → 🤖 Автопилот)",
         parse_mode="HTML",

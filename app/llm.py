@@ -228,42 +228,69 @@ async def ping() -> tuple[bool, str]:
     return True, f"работает, ответ за {time.monotonic() - started:.1f} с"
 
 
+_PROBE_COLOR = (0, 160, 60)          # насыщенный зелёный
+_PROBE_WORDS = ("зел", "green")
+
+
 async def ping_vision() -> tuple[bool, str]:
-    """Принимает ли модель для фото изображения (тест на белом квадрате)."""
+    """Действительно ли модель ВИДИТ фото.
+
+    Раньше проверка считала «видит», если модель просто ответила на запрос с
+    картинкой. Но API может принять картинку и молча её выбросить — тогда
+    модель отвечает вслепую, и бот ошибочно доверял ей проверку фото.
+    Теперь модели показывают зелёный квадрат и спрашивают цвет: угадать
+    вслепую почти невозможно."""
     if not vision_enabled():
         return False, "не подключена"
+    import base64
     import io
     from PIL import Image
     buf = io.BytesIO()
-    Image.new("RGB", (64, 64), "white").save(buf, "PNG")
+    Image.new("RGB", (96, 96), _PROBE_COLOR).save(buf, "JPEG", quality=90)
+    url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
     _down_until["vision"] = 0.0
-    result = await moderate_photo(buf.getvalue(), "проверка", quiet=True)
-    if result is None:
-        return False, "модель не принимает фото или не отвечает (см. логи)"
-    return True, "фото принимает"
+    content = await _chat([{"role": "user", "content": [
+        {"type": "text", "text": "Какого цвета эта картинка? Ответь одним словом."},
+        {"type": "image_url", "image_url": {"url": url}},
+    ]}], vision=True, quiet=True)
+    if content is None:
+        return False, "модель не принимает фото"
+    answer = content.strip().lower()
+    if any(w in answer for w in _PROBE_WORDS):
+        return True, "видит фото"
+    logger.info("Проба зрения: модель не назвала цвет картинки, ответ %r", content[:200])
+    return False, "модель принимает запрос, но саму картинку не видит"
+
+
+async def detect_vision() -> tuple[bool, str]:
+    """Единая проверка фото — для отчёта при запуске и для /ai, чтобы они
+    никогда не расходились. Если отдельная модель для фото не задана,
+    пробуем основную; видит — проверка фото ИИ включается, нет — выключается."""
+    global _auto_vision_model
+    if config.LLM_VISION_MODEL:
+        ok, info = await ping_vision()
+        return ok, f"{config.LLM_VISION_MODEL}: {info}"
+    if not (config.LLM_VISION_URL == config.LLM_API_URL and config.LLM_VISION_KEY == config.LLM_API_KEY):
+        return False, "не подключена"
+    _auto_vision_model = config.LLM_MODEL
+    ok, info = await ping_vision()
+    if not ok:
+        _auto_vision_model = None
+    return ok, info
 
 
 async def startup_check() -> Optional[str]:
-    """При запуске: работает ли ИИ и умеет ли основная модель смотреть фото.
-    Если умеет, а отдельная модель для фото не задана, проверка фото
-    включается сама. Возвращает текст отчёта для админов (None — ИИ не
-    настроен)."""
-    global _auto_vision_model
+    """При запуске: работает ли ИИ и видит ли модель фото. Возвращает текст
+    отчёта для админов (None — ИИ не настроен)."""
     if not is_configured():
         return None
     ok, info = await ping()
     if not ok:
         return f"❌ <b>ИИ-модератор не отвечает:</b> {info}. Посты проверяются по правилам."
     lines = [f"✅ <b>ИИ-модератор DeepSeek</b> {info}."]
-    if config.LLM_VISION_MODEL:
-        v_ok, v_info = await ping_vision()
-        lines.append(f"{'✅' if v_ok else '❌'} Фото ({config.LLM_VISION_MODEL}): {v_info}.")
-    elif config.LLM_VISION_URL == config.LLM_API_URL and config.LLM_VISION_KEY == config.LLM_API_KEY:
-        _auto_vision_model = config.LLM_MODEL
-        v_ok, _ = await ping_vision()
-        if v_ok:
-            lines.append("✅ Модель принимает фото — проверка фото ИИ включена автоматически.")
-        else:
-            _auto_vision_model = None
-            lines.append("ℹ️ Модель не принимает фото — фото проверяются NudeNet и по тексту на фото.")
+    v_ok, v_info = await detect_vision()
+    if v_ok:
+        lines.append(f"✅ Фото: {v_info} — ИИ проверяет и сами фото.")
+    else:
+        lines.append(f"ℹ️ Фото: {v_info} — фото проверяются NudeNet и по тексту на фото.")
     return "\n".join(lines)

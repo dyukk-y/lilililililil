@@ -29,6 +29,8 @@ os.environ.update({
     "BACKUP_DIR": os.path.join(_TMP, "backups"),
     "LOG_FILE": os.path.join(_TMP, "bot.log"),
     "DONATION_TOPIC_ID": "0",
+    # Старые тесты проверяют ручной конвейер; полный автопилот — в test_full_autopilot.py.
+    "AUTOPILOT_FULL": "false",
 })
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

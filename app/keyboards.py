@@ -422,8 +422,11 @@ def priority_admin_keyboard(post_id: int) -> InlineKeyboardMarkup:
 
 
 # ================== УСКОРЕНИЕ ПРОВЕРКИ ПОСТА ==================
-def priority_boost_keyboard(post_id: int, price: int | None = None) -> InlineKeyboardMarkup:
-    label = f"⚡ Ускорить за {price} ⭐" if price else "⚡ Ускорить проверку"
+def priority_boost_keyboard(post_id: int, price: int | None = None, instant: bool = False) -> InlineKeyboardMarkup:
+    if instant:
+        label = f"⚡ Опубликовать сразу за {price} ⭐" if price else "⚡ Опубликовать сразу"
+    else:
+        label = f"⚡ Ускорить за {price} ⭐" if price else "⚡ Ускорить проверку"
     return InlineKeyboardMarkup(inline_keyboard=[
         [btn(label, f"priority_boost_{post_id}", style=PRIMARY)],
         [btn("👑 Всегда без очереди", "vip")],

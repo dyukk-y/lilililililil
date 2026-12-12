@@ -1,0 +1,165 @@
+"""Полный автопилот модерации и мгновенная публикация ускоренных постов."""
+import io
+
+import aiosqlite
+import pytest
+
+from app.config import DB_NAME
+from app.loader import bot
+from tests import helpers as H
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+CHANNEL = -1001000000001
+
+
+@pytest.fixture()
+def full(monkeypatch):
+    from app import ai_learning
+    from app.runtime_settings import SETTINGS
+    monkeypatch.setitem(SETTINGS, "AUTOPILOT_FULL", 1)
+    monkeypatch.setattr(ai_learning, "predict", lambda text: None)
+    return SETTINGS
+
+
+async def feed(dp, upd):
+    await dp.feed_update(bot, upd)
+
+
+async def _new(uid, text, photo=None):
+    from app.database import create_post, register_user
+    await register_user(H.user(uid))
+    return await create_post(uid, text, photo)
+
+
+async def _status(pid):
+    from app.database import get_post_status
+    return await get_post_status(pid)
+
+
+async def _reason(pid):
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT reject_reason FROM posts WHERE id=?", (pid,))
+        row = await cur.fetchone()
+        return row[0] if row else None
+
+
+# ---------- Правила канала ----------
+async def test_rules_check():
+    from app.rules_check import check_text
+    assert check_text("🧑 ей 12 лет, кто знает") and "14" in check_text("🧑 ей 12 лет, кто знает")
+    assert check_text("👩 учится в 6 классе")
+    assert check_text("🧑 питбайкер на районе")
+    assert check_text("🧑 у кого есть закладки")
+    assert check_text("🧑 продам велосипед недорого")
+    assert check_text("👩 потеряла ключи у школы")
+    for ok in ("🧑 знаю его 5 лет, кто он", "🧑 видела 3 года назад", "🧑 парню 17 лет, кто знает",
+               "👩 девушка из 10 класса", "🧑 кто знает этого парня с остановки"):
+        assert check_text(ok) is None, ok
+
+
+# ---------- Решение сразу, без людей ----------
+async def test_normal_text_is_approved_instantly(app_ready, fake, full):
+    from app.services import route_new_post
+    pid = await _new(9501, "🧑 кто знает парня в синей куртке с остановки")
+    await route_new_post(pid)
+    assert await _status(pid) == "approved"
+
+
+async def test_rule_violation_is_rejected_instantly_with_reason(app_ready, fake, full):
+    from app.services import route_new_post
+    pid = await _new(9502, "🧑 продам велосипед, кто купит")
+    await route_new_post(pid)
+    assert await _status(pid) == "rejected"
+    note = [c for c in fake.of("SendMessage") if int(c.chat_id) == 9502][-1]
+    assert "не объявления о покупке" in note.text
+
+
+async def test_user_sees_only_rejection_not_submitted(app_ready, fake, full):
+    uid = 9503
+    await feed(app_ready, H.message_update(uid, "/start"))
+    await feed(app_ready, H.message_update(uid, "🧑 этому мальчику 11 лет, кто знает его"))
+    await feed(app_ready, H.callback_update(uid, "post_send"))
+    texts = [c.text or "" for c in fake.of("SendMessage") if int(c.chat_id) == uid]
+    assert "младше 14" in texts[-1]
+    assert not any("отправлен на модерацию" in t for t in texts)
+
+
+async def test_approved_post_offers_instant_publication(app_ready, fake, full):
+    uid = 9504
+    await feed(app_ready, H.message_update(uid, "/start"))
+    await feed(app_ready, H.message_update(uid, "🧑 расскажите про парня в зелёной кепке"))
+    await feed(app_ready, H.callback_update(uid, "post_send"))
+    note = [c for c in fake.of("SendMessage") if "отправлен на модерацию" in (c.text or "")][-1]
+    btn = note.reply_markup.inline_keyboard[0][0]
+    assert btn.callback_data.startswith("priority_boost_") and "Опубликовать сразу" in btn.text
+
+
+# ---------- Ускорение: прошёл проверку → публикуем моментально ----------
+async def test_paid_boost_of_approved_post_publishes_instantly(app_ready, fake, full):
+    from app.services import route_new_post
+    uid = 9505
+    pid = await _new(uid, "🧑 кто знает девушку в красном пальто")
+    await route_new_post(pid)
+    assert await _status(pid) == "approved"
+    await feed(app_ready, H.pre_checkout_update(uid, f"priority|{pid}|{uid}"))
+    assert fake.of("AnswerPreCheckoutQuery")[-1].ok is True
+    await feed(app_ready, H.payment_update(uid, f"priority|{pid}|{uid}"))
+    assert await _status(pid) == "published"
+    assert any(int(c.chat_id) == CHANNEL and "красном пальто" in (c.text or "") for c in fake.of("SendMessage"))
+    last = [c for c in fake.of("SendMessage") if int(c.chat_id) == uid][-1]
+    assert "уже в канале" in last.text or "опубликован" in last.text
+    # админам не надо напоминать о посте, который уже вышел
+    assert not any("Приоритетная публикация" in (c.text or "") for c in fake.of("SendMessage"))
+    assert not fake.of("RefundStarPayment")
+
+
+async def test_unverifiable_photo_goes_to_human_and_boost_waits(app_ready, fake, full, monkeypatch):
+    """Фото, которое не удалось проверить (анализатор недоступен), ждёт
+    человека; оплаченное ускорение — с гарантией и напоминанием админам."""
+    from app import services
+    from app.services import route_new_post
+
+    async def fake_download(*a, **k):
+        return io.BytesIO(b"img")
+
+    async def fake_analyze(data):
+        return "0" * 16, "", True, ""
+
+    monkeypatch.setattr(services.bot, "download", fake_download)
+    monkeypatch.setattr(services, "analyze_media", fake_analyze)
+    monkeypatch.setattr(services, "photo_detector_available", lambda: False)
+    uid = 9506
+    pid = await _new(uid, "👩 кто знает девушку на фото", photo="ph_x")
+    await route_new_post(pid, photo_checked=True)
+    assert await _status(pid) == "moderation"
+    await feed(app_ready, H.payment_update(uid, f"priority|{pid}|{uid}"))
+    assert await _status(pid) == "moderation"
+    assert any("Приоритетная публикация" in (c.caption or c.text or "")
+               for c in fake.of("SendPhoto") + fake.of("SendMessage"))
+
+
+async def test_clean_photo_is_approved(app_ready, fake, full, monkeypatch):
+    from app import services
+    from app.services import route_new_post
+
+    async def fake_download(*a, **k):
+        return io.BytesIO(b"img")
+
+    async def fake_analyze(data):
+        return "f" * 16, "", True, ""
+
+    monkeypatch.setattr(services.bot, "download", fake_download)
+    monkeypatch.setattr(services, "analyze_media", fake_analyze)
+    monkeypatch.setattr(services, "photo_detector_available", lambda: True)
+    pid = await _new(9507, "👩 кто знает девушку с фото у фонтана", photo="ph_y")
+    await route_new_post(pid, photo_checked=True)
+    assert await _status(pid) == "approved"
+
+
+async def test_full_autopilot_off_keeps_manual_flow(app_ready, fake, full):
+    from app.services import route_new_post
+    full["AUTOPILOT_FULL"] = 0
+    pid = await _new(9508, "🧑 продам велосипед, кто купит")
+    await route_new_post(pid)
+    assert await _status(pid) != "rejected" or "покупке" not in (await _reason(pid) or "")

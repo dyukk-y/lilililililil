@@ -226,10 +226,19 @@ async def _preview_send(cb: CallbackQuery, state: FSMContext):
     if data.get("src_msg_id"):
         await react(cb.bot, cb.message.chat.id, data["src_msg_id"], "👍")
     vip = await is_vip(user_id)
-    await _notify_submitted(cb.message, post_id, vip=vip)
+    # Сначала решение автопилота, потом сообщение автору: при отказе автор
+    # получает только сообщение об отказе (его отправляет reject_post), а не
+    # «отправлен» и сразу «отклонён».
     await _route_safely(post_id, photo_checked=bool(photo))
-    if vip:
-        await _vip_priority_safely(post_id, user_id)
+    post = await get_post_by_id(post_id)
+    status = post[5] if post else "moderation"
+    if status in ("moderation", "approved"):
+        if vip and await _vip_priority_safely(post_id, user_id):
+            if not get_setting("NOTIFY_AUTHOR_ON_PUBLISH"):
+                await cb.message.answer(f"👑 <b>Пост #{post_id} прошёл проверку и уже опубликован!</b>",
+                                        parse_mode='HTML', reply_markup=menu_btn())
+        else:
+            await _notify_submitted(cb.message, post_id, vip=vip, approved=(status == "approved"))
     await log("new_post", f"{'photo' if photo else 'text'} post #{post_id} from user {user_id}")
 
 
@@ -244,19 +253,21 @@ async def _route_safely(post_id: int, photo_checked: bool = False) -> None:
         logger.exception("Не удалось маршрутизировать пост #%s — будет восстановлен при перезапуске", post_id)
 
 
-async def _vip_priority_safely(post_id: int, user_id: int) -> None:
-    """VIP: пост сразу в приоритет (если не отклонён автопроверкой)."""
+async def _vip_priority_safely(post_id: int, user_id: int) -> bool:
+    """VIP: пост сразу в приоритет. True — пост уже прошёл автопроверку и
+    опубликован мгновенно."""
     try:
         post = await get_post_by_id(post_id)
         if post and post[5] in ("moderation", "approved"):
             from app.services import start_priority
-            await start_priority(post_id, user_id)
+            return await start_priority(post_id, user_id) is None
     except Exception:
         logger.exception("Не удалось поставить VIP-пост #%s в приоритет", post_id)
+    return False
 
 
 # ================== ЕДИНОЕ УВЕДОМЛЕНИЕ О ПРИЁМЕ ПОСТА ==================
-async def _notify_submitted(msg: Message, post_id: int, vip: bool = False) -> None:
+async def _notify_submitted(msg: Message, post_id: int, vip: bool = False, approved: bool = False) -> None:
     """Единственное сообщение пользователю сразу после отправки поста.
     Намеренно НЕ раскрывает, будет ли пост опубликован автоматически или
     уйдёт на ручную модерацию, и не называет точное время публикации —
@@ -269,6 +280,15 @@ async def _notify_submitted(msg: Message, post_id: int, vip: bool = False) -> No
     if vip:
         offer = f"👑 <b>У вас VIP</b> — пост уже проверяют вне очереди (до {hours} ч)."
         markup = None
+    elif approved:
+        # Пост уже прошёл автопроверку — за звёзды он выйдет моментально.
+        price = get_setting("PRIORITY_BOOST_PRICE_STARS")
+        offer = (
+            f"⚡ <b>Хотите прямо сейчас?</b>\n"
+            f"Опубликуем сразу, без очереди — {price} ⭐\n"
+            "<i>Если что-то пойдёт не так — звёзды вернутся автоматически.</i>"
+        )
+        markup = priority_boost_keyboard(post_id, price, instant=True)
     else:
         price = get_setting("PRIORITY_BOOST_PRICE_STARS")
         offer = (

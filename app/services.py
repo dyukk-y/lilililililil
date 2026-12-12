@@ -653,6 +653,10 @@ async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
     media_ok = True
     media_reason = ""
     ocr_text = ""
+    # Для полного автопилота: причина отказа по фото (для автора) и признак
+    # «фото проверить автоматически не удалось» — тогда решает человек.
+    media_reject: Optional[str] = None
+    media_unverifiable = False
 
     if photo:
         try:
@@ -664,16 +668,19 @@ async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
                 await db.commit()
             if not ocr_ok:
                 media_ok = False
+                media_reject = "На фото есть рекламный текст."
             recent = await get_recent_photo_hashes(phash)
             if any(phash_distance(phash, old) <= 4 for old in recent if old):
                 # Повтор фотографии в течение 72 часов не запрещаем навсегда,
                 # но отправляем человеку для проверки. После окна повтор разрешён.
                 media_ok = False
                 media_reason = "фото уже встречалось недавно"
+                media_reject = "Это фото уже присылали недавно."
             detector_ok = await asyncio.to_thread(photo_detector_available)
             if not detector_ok:
                 media_ok = False
                 media_reason = "локальный анализатор фото недоступен"
+                media_unverifiable = True
             elif not photo_checked:
                 # Если фото уже проверено при приёме поста (handlers/posting.py),
                 # повторно гонять NudeNet не нужно. Иначе проверяем уже
@@ -682,10 +689,12 @@ async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
                 if is_explicit:
                     media_ok = False
                     media_reason = f"обнаружен потенциально запрещённый контент ({nsfw_class}, {nsfw_score:.2f})"
+                    media_reject = "На фото запрещённый контент."
         except Exception as e:
             logger.exception("Ошибка анализа медиа поста #%s", post_id)
             media_ok = False
             media_reason = "ошибка анализа фото"
+            media_unverifiable = True
 
     analysis_text = text
     if ocr_text:
@@ -706,11 +715,23 @@ async def route_new_post(post_id: int, photo_checked: bool = False) -> None:
         await process_new_post_manual_review(post_id, "теневой режим ИИ: реальное решение не изменено")
         return
 
+    from app import autopilot
+    if get_setting("AUTOPILOT_FULL"):
+        verdict, why = autopilot.full_decision(text, ocr_text, decision, media_reject, media_unverifiable)
+        if verdict == "publish":
+            await log("autopilot_full", f"post #{post_id}: одобрен")
+            await process_new_post(post_id)
+            return
+        if verdict == "reject":
+            await log("autopilot_full", f"post #{post_id}: отклонён — {why}")
+            await reject_post(post_id, moderator_id=None, reason=why)
+            return
+        # verdict == "manual": фото не удалось проверить — решает человек.
+
     if decision.decision == "auto" and media_ok:
         await process_new_post(post_id)
         return
 
-    from app import autopilot
     if not photo:
         verdict = autopilot.text_decision(decision)
         if verdict == "publish":
@@ -781,6 +802,9 @@ async def _handle_expired_review(post_id: int) -> None:
             slot = await pick_schedule_slot()
             if await approve_and_schedule_if_pending(post_id, slot):
                 await log("autopilot", f"post #{post_id}: модератор не ответил — автопилот одобрил")
+                from app.database import has_pending_priority
+                if await has_pending_priority(post_id):
+                    await publish_post(post_id, moderator_id=0)
             return
         ok = await reject_post(post_id, moderator_id=None, reason=autopilot.AUTO_REJECT_REASON)
         if ok:
@@ -865,14 +889,24 @@ async def publish_priority_post(post_id: int, admin_id: int) -> Tuple[bool, str]
 
 
 async def start_priority(post_id: int, user_id: int, charge_id: Optional[str] = None,
-                         amount: int = 0, header: Optional[str] = None) -> datetime:
+                         amount: int = 0, header: Optional[str] = None) -> Optional[datetime]:
     """Ставит пост в приоритет и на контроль гарантии. Для платного ускорения
-    передаётся charge_id — по нему звёзды вернутся, если модераторы не
-    успеют за PRIORITY_GUARANTEE_HOURS. Для VIP charge_id нет: возврата нет,
-    но напоминания админам идут так же."""
+    передаётся charge_id — по нему звёзды вернутся, если пост не обработают
+    за PRIORITY_GUARANTEE_HOURS. Для VIP charge_id нет: возврата нет.
+
+    Пост, который уже прошёл автопроверку (status='approved'), публикуется
+    МГНОВЕННО — тогда возвращается None. Иначе (пост ждёт человека)
+    админам уходит напоминание и возвращается срок гарантии."""
     from app.database import add_priority_boost
     deadline = await add_priority_boost(post_id, user_id, charge_id, amount,
                                         get_setting("PRIORITY_GUARANTEE_HOURS"))
+    post = await get_post_by_id(post_id)
+    if post and post[5] == "approved":
+        ok, why = await publish_post(post_id, moderator_id=0)
+        if ok:
+            await log("priority_instant", f"post #{post_id}: ускорен и сразу опубликован")
+            return None
+        logger.warning("Мгновенная публикация ускоренного поста #%s не удалась: %s", post_id, why)
     if header is None:
         header = "👑 <b>VIP: приоритетная проверка</b>" if charge_id is None else None
     await apply_priority_boost(post_id, user_id, header=header)

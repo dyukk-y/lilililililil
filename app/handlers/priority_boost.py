@@ -86,6 +86,9 @@ async def complete_priority_boost(msg: Message, post_id: int) -> None:
         return
 
     deadline = await start_priority(post_id, msg.from_user.id, charge_id, payment.total_amount)
+    if deadline is None:
+        return await msg.answer(await _instant_text(post_id, "⚡ <b>Оплата получена — пост уже в канале!</b>"),
+                                parse_mode="HTML", reply_markup=menu_btn())
     await msg.answer(
         "🚀 <b>Оплата получена! Пост поставлен в приоритет.</b>\n\n"
         f"Модераторы проверят его до {tg_time(deadline, '%H:%M')}. "
@@ -93,6 +96,21 @@ async def complete_priority_boost(msg: Message, post_id: int) -> None:
         parse_mode="HTML",
         reply_markup=menu_btn(),
     )
+
+
+async def _instant_text(post_id: int, header: str) -> str:
+    """Сообщение «пост прошёл автопроверку и сразу опубликован» со ссылкой."""
+    from app.services import channel_post_link
+    link = None
+    try:
+        from app.database import get_post_channel_message_id
+        link = await channel_post_link(await get_post_channel_message_id(post_id))
+    except Exception:
+        pass
+    text = header + "\n\nПост прошёл автоматическую проверку и опубликован без очереди."
+    if link:
+        text += f'\n\n👉 <a href="{link}">Смотреть пост</a>'
+    return text
 
 
 # ================== ПОВТОРНАЯ ОТПРАВКА С ПРИОРИТЕТОМ ==================
@@ -170,6 +188,10 @@ async def _do_resubmit(msg: Message, user_id: int, post_id: int, charge_id: str 
         new_id, user_id, charge_id, amount,
         header=None if charge_id else "👑 <b>VIP: повторная отправка, приоритетная проверка</b>",
     )
+    if deadline is None:
+        return await msg.answer(
+            await _instant_text(new_id, f"🔁 <b>Пост отправлен снова как #{new_id} и уже опубликован!</b>"),
+            parse_mode="HTML", reply_markup=menu_btn())
     guarantee = ("Если не успеют — звёзды вернутся автоматически." if charge_id
                  else "👑 Бесплатно по VIP-статусу.")
     await msg.answer(

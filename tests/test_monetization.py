@@ -92,7 +92,9 @@ async def test_pin_prices_setting_validation(app_ready):
 
 
 # ---------- Ускорение: текст, гарантия, возврат, напоминания ----------
-async def test_submission_message_shows_wait_and_guarantee(app_ready, fake):
+async def test_submission_message_shows_wait_and_guarantee(app_ready, fake, monkeypatch):
+    from app import ai_learning
+    monkeypatch.setattr(ai_learning, "predict", lambda text: None)  # не зависеть от обучения в других тестах
     uid = 9201
     await feed(app_ready, H.message_update(uid, "/start"))
     await feed(app_ready, H.callback_update(uid, "no_photo"))
@@ -183,7 +185,8 @@ async def test_timeout_rejection_offers_paid_resubmit(app_ready, fake):
         new = await cur.fetchall()
     assert len(new) == 1
     new_id, status = new[0]
-    assert status in ("moderation", "approved"), status
+    # Прошедший автопроверку повтор публикуется сразу; иначе ждёт модератора.
+    assert status in ("moderation", "approved", "published"), status
     assert (await _boosts(new_id))[0][2], "у оплаченного повтора должна быть гарантия с возвратом"
     assert not fake.of("RefundStarPayment")
 
@@ -216,7 +219,9 @@ async def test_vip_screen_creates_subscription_link(app_ready, fake):
     assert "https://t.me/$test_invoice" in urls and SHOP_URL in urls
 
 
-async def test_vip_payment_and_perks(app_ready, fake):
+async def test_vip_payment_and_perks(app_ready, fake, monkeypatch):
+    from app import ai_learning
+    monkeypatch.setattr(ai_learning, "predict", lambda text: None)  # не зависеть от обучения в других тестах
     from app.database import get_vip, is_vip
     uid, author = 9402, 9403
     await feed(app_ready, H.pre_checkout_update(uid, f"vip|{uid}", 299))
@@ -232,11 +237,17 @@ async def test_vip_payment_and_perks(app_ready, fake):
     await feed(app_ready, H.callback_update(uid, "no_photo"))
     await feed(app_ready, H.message_update(uid, "🧑 расскажите про девушку в белом"))
     await feed(app_ready, H.callback_update(uid, "post_send"))
-    note = [c for c in fake.of("SendMessage") if "отправлен на модерацию" in (c.text or "")][-1]
-    assert "У вас VIP" in note.text and note.reply_markup is None
     async with aiosqlite.connect(DB_NAME) as db:
-        cur = await db.execute("SELECT MAX(id) FROM posts WHERE user_id=?", (uid,))
-        vip_post = (await cur.fetchone())[0]
+        cur = await db.execute("SELECT MAX(id), status FROM posts WHERE user_id=?", (uid,))
+        vip_post, vip_status = await cur.fetchone()
+    if vip_status == "published":
+        # Пост прошёл автопроверку — VIP публикуется мгновенно, без кнопки ускорения.
+        assert not [c for c in fake.of("SendMessage") if c.reply_markup and int(c.chat_id) == uid
+                    and any((b.callback_data or "").startswith("priority_boost_")
+                            for r in c.reply_markup.inline_keyboard for b in r)]
+    else:
+        note = [c for c in fake.of("SendMessage") if "отправлен на модерацию" in (c.text or "")][-1]
+        assert "У вас VIP" in note.text and note.reply_markup is None
     rows = await _boosts(vip_post)
     if rows:  # пост мог быть отклонён автопроверкой — тогда приоритет не нужен
         assert rows[0][2] is None  # без charge_id: возврата нет

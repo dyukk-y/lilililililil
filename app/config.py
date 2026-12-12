@@ -236,6 +236,10 @@ def _flag(name: str, default: str) -> int:
 
 
 AUTOPILOT_TEXT = _flag("AUTOPILOT_TEXT", "true")
+# Полный автопилот: каждый пост проверяется по правилам канала и сразу
+# одобряется или отклоняется. Человеку уходят только фото, которые
+# невозможно проверить автоматически (анализатор фото недоступен).
+AUTOPILOT_FULL = _flag("AUTOPILOT_FULL", "true")
 AUTOPILOT_DECIDE_HOURS = _optional_int("AUTOPILOT_DECIDE_HOURS", 2)
 AUTOPILOT_TRUSTED_PHOTOS = _flag("AUTOPILOT_TRUSTED_PHOTOS", "true")
 TRUSTED_MIN_PUBLISHED = _optional_int("TRUSTED_MIN_PUBLISHED", 5)

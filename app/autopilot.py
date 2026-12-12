@@ -19,11 +19,15 @@
   можно отклонить. Возраст человека на фото автоматика НЕ проверяет —
   это осознанный риск режима, поэтому он ограничен доверенными авторами.
 
+ПОЛНЫЙ АВТОПИЛОТ (AUTOPILOT_FULL=1) — см. full_decision(): каждый пост
+сразу одобряется или отклоняется по правилам канала. Человеку уходят только
+фото, которые не удалось проверить автоматически.
+
 Решения автопилота записываются с moderator_id=0 и НЕ попадают в
 обучающую выборку — модель учится только на решениях людей.
 """
 import logging
-from datetime import datetime, timedelta, date
+from datetime import datetime, timedelta
 from typing import Optional
 
 import aiosqlite
@@ -88,3 +92,24 @@ def photo_allowed(decision, media_ok: bool) -> bool:
     if not get_setting("AUTOPILOT_TRUSTED_PHOTOS") or not media_ok or decision.blocked:
         return False
     return decision.learned is None or decision.learned >= TIMEOUT_PUBLISH_PROB
+
+
+def full_decision(text: str, ocr_text: str, decision, media_reject: Optional[str],
+                  media_unverifiable: bool) -> tuple[str, Optional[str]]:
+    """('publish' | 'reject' | 'manual', причина отказа для автора).
+
+    Маты, оскорбления, спам, повторы и бессмыслица уже отсеяны при приёме
+    поста. Здесь — правила канала, проверка фото и обученная модель."""
+    from app.rules_check import check_text
+    rule = check_text(text) or (check_text(ocr_text) if ocr_text else None)
+    if rule:
+        return "reject", rule
+    if media_reject:
+        return "reject", media_reject
+    if decision.learned is not None and decision.learned <= AUTO_REJECT_PROB:
+        return "reject", AUTO_REJECT_REASON
+    if decision.blocked:
+        return "reject", AUTO_REJECT_REASON
+    if media_unverifiable:
+        return "manual", None
+    return "publish", None

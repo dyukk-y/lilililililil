@@ -183,10 +183,12 @@ async def admin_ai_stats(cb: CallbackQuery):
     model = ai_learning.get_model()
     async with aiosqlite.connect(DB_NAME) as db:
         cur = await db.execute(
-            "SELECT COUNT(*) FROM logs WHERE action='autopilot' AND time >= datetime('now', '-30 days')")
+            "SELECT COUNT(*) FROM logs WHERE action IN ('autopilot','autopilot_full','priority_instant') "
+            "AND time >= datetime('now', '-30 days')")
         autopilot_count = (await cur.fetchone())[0]
     autopilot_line = (
-        f"🤖 Автопилот: текст {'вкл' if get_setting('AUTOPILOT_TEXT') else 'выкл'}, "
+        f"🤖 Автопилот: полный {'вкл' if get_setting('AUTOPILOT_FULL') else 'выкл'}, "
+        f"текст {'вкл' if get_setting('AUTOPILOT_TEXT') else 'выкл'}, "
         f"фото доверенных {'вкл' if get_setting('AUTOPILOT_TRUSTED_PHOTOS') else 'выкл'} · "
         f"решений за 30 дней: <b>{autopilot_count}</b>"
     )

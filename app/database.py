@@ -2477,3 +2477,16 @@ async def get_post_reject_info(post_id: int):
             "SELECT user_id, text, photo, status, moderator_id, reject_reason, COALESCE(source,'bot') "
             "FROM posts WHERE id=?", (post_id,))
         return await cur.fetchone()
+
+
+async def revive_rejected_post(post_id: int) -> bool:
+    """Возвращает отклонённый пост в очередь (для «✅ Всё-таки опубликовать»).
+    True — только если пост действительно был отклонён."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "UPDATE posts SET status='approved', reject_reason=NULL, moderator_id=NULL, moderation_time=NULL "
+            "WHERE id=? AND status='rejected'",
+            (post_id,),
+        )
+        await db.commit()
+        return cur.rowcount == 1

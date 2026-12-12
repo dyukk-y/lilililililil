@@ -43,7 +43,7 @@ from app.keyboards import (
 from app.scheduler import pick_schedule_slot, rebalance_daily_queue
 from app.moderation_photo import check_photo_nsfw, photo_detector_available
 from app.utils import CAPTION_LIMIT, TEXT_LIMIT, h, shorten
-from app.tg_ui import btn, send_with_effect, tg_time
+from app.tg_ui import SUCCESS, btn, send_with_effect, tg_time
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +168,8 @@ async def notify_admins_outcome(post_id: int, status: str, reason: Optional[str]
                 [InlineKeyboardButton(text=button_text, callback_data=callback_data),
                  btn("📋 ID автора", copy=user_id)],
                 [InlineKeyboardButton(text="🤖 ИИ ошибся", callback_data=f"ai_error_{post_id}")],
-            ])
+            ] + ([[btn("✅ Всё-таки опубликовать", f"force_pub_{post_id}", style=SUCCESS)]]
+                 if status == "rejected" else []))
             topic_id = get_setting("ADMINS_TOPIC_ID") or None
 
             try:

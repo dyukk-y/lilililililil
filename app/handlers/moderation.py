@@ -15,7 +15,8 @@ from app.keyboards import *
 from app.states import *
 from app.validators import *
 from app.services import *
-from app.auth import is_admin as _is_admin
+from aiogram.filters import Command
+from app.auth import AdminOnly, is_admin as _is_admin
 from app.utils import h
 
 router = Router()
@@ -363,6 +364,64 @@ async def ai_error(cb: CallbackQuery):
             return await cb.answer("🚫 Отметить ошибку ИИ может только администратор.", show_alert=True)
         return await cb.answer("ℹ️ Вы уже отмечали ошибку ИИ для этого поста.", show_alert=True)
     await cb.answer("✅ Спасибо! Ошибка ИИ учтена.", show_alert=True)
+
+
+async def _force_publish(post_id: int, admin_id: int) -> tuple[bool, str]:
+    """Публикует отклонённый пост по решению админа. (успех, текст для админа)."""
+    from app.database import get_post_source, revive_rejected_post
+    source = (await get_post_source(post_id))[0]
+    if source == "suggested":
+        return False, ("ℹ️ Это предложенный пост — Telegram уже вернул его автору, "
+                       "опубликовать заново нельзя.")
+    if not await revive_rejected_post(post_id):
+        return False, f"ℹ️ Пост #{post_id} не найден или уже не в статусе «отклонён»."
+    ok, err = await publish_post(post_id, admin_id)
+    if not ok:
+        return False, f"⚠️ Не удалось опубликовать: {err}. Пост вернулся в очередь."
+    try:
+        await mark_ai_error(post_id, admin_id)
+    except Exception:
+        pass
+    return True, f"✅ Пост #{post_id} опубликован"
+
+
+@router.callback_query(F.data.startswith("force_pub_"))
+async def force_publish(cb: CallbackQuery):
+    """Админ не согласен с отказом — пост публикуется одним нажатием."""
+    if not _is_admin(cb.from_user.id):
+        return await cb.answer("🚫 Только для администраторов.", show_alert=True)
+    try:
+        post_id = int(cb.data.rsplit("_", 1)[1])
+    except ValueError:
+        return await cb.answer("❌ Неверный ID поста", show_alert=True)
+    ok, info = await _force_publish(post_id, cb.from_user.id)
+    await cb.answer(info, show_alert=not ok)
+    if ok:
+        try:
+            await cb.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=f"✅ Опубликован вручную · {cb.from_user.first_name}",
+                                      callback_data="noop")]]))
+        except Exception:
+            pass
+
+
+@router.message(Command("publish"), AdminOnly())
+async def force_publish_command(msg: Message):
+    """/publish 24 — опубликовать отклонённый пост (например, если ИИ ошибся)."""
+    parts = (msg.text or "").split()
+    ids = [int(p.lstrip("#")) for p in parts[1:] if p.lstrip("#").isdigit()]
+    if not ids:
+        return await msg.answer("Использование: <code>/publish 24</code> — можно несколько номеров через пробел.",
+                                parse_mode="HTML")
+    lines = []
+    for pid in ids[:20]:
+        lines.append((await _force_publish(pid, msg.from_user.id))[1])
+    await msg.answer("\n".join(lines))
+
+
+@router.callback_query(F.data == "noop")
+async def noop(cb: CallbackQuery):
+    await cb.answer()
 
 
 @router.callback_query(F.data.startswith("rejr_"))

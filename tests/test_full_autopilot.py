@@ -51,9 +51,10 @@ async def test_rules_check():
     assert check_text("👩 учится в 6 классе")
     assert check_text("🧑 питбайкер на районе")
     assert check_text("🧑 у кого есть закладки")
-    assert check_text("🧑 продам велосипед недорого")
-    assert check_text("👩 потеряла ключи у школы")
-    for ok in ("🧑 знаю его 5 лет, кто он", "🧑 видела 3 года назад", "🧑 парню 17 лет, кто знает",
+    for ok in ("🧑 продам велосипед недорого", "👩 потеряла ключи у школы",
+               "👩 работает завтра каток в мамоново?", "👩 Расскажите про Алину Старшинскую",
+               "🧑 понравился мальчик, дайте юз!!", "👩 Что за тип @cheettas ? Увидела в комментах",
+               "🧑 знаю его 5 лет, кто он", "🧑 видела 3 года назад", "🧑 парню 17 лет, кто знает",
                "👩 девушка из 10 класса", "🧑 кто знает этого парня с остановки"):
         assert check_text(ok) is None, ok
 
@@ -68,11 +69,11 @@ async def test_normal_text_is_approved_instantly(app_ready, fake, full):
 
 async def test_rule_violation_is_rejected_instantly_with_reason(app_ready, fake, full):
     from app.services import route_new_post
-    pid = await _new(9502, "🧑 продам велосипед, кто купит")
+    pid = await _new(9502, "🧑 у кого есть закладки, подскажите")
     await route_new_post(pid)
     assert await _status(pid) == "rejected"
     note = [c for c in fake.of("SendMessage") if int(c.chat_id) == 9502][-1]
-    assert "не объявления о покупке" in note.text
+    assert "запрещённых веществах" in note.text
 
 
 async def test_user_sees_only_rejection_not_submitted(app_ready, fake, full):

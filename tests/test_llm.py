@@ -40,13 +40,16 @@ async def _route(uid, text):
 async def test_parse_answers():
     from app.llm import _parse
     assert _parse('{"verdict": "ok", "reason": ""}') == ("ok", "")
-    assert _parse('Вот ответ:\n```json\n{"verdict":"REJECT","reason":"травля"}\n```') == ("reject", "травля")
+    assert _parse('Вот ответ:\n```json\n{"verdict":"REJECT","rule":"insult","reason":"травля"}\n```') == ("reject", "травля")
+    # Отказ без кода правила не принимается — решит человек
+    assert _parse('{"verdict":"reject","reason":"непонятно о ком"}') == ("unsure", "непонятно о ком")
+    assert _parse('{"verdict":"reject","rule":"vague","reason":"x"}') == ("unsure", "x")
     assert _parse("не знаю") is None
     assert _parse('{"verdict": "maybe"}') is None
 
 
 async def test_ai_rejects_with_its_reason(app_ready, fake, ai):
-    ai["answer"] = '{"verdict": "reject", "reason": "В посте есть оскорбления."}'
+    ai["answer"] = '{"verdict": "reject", "rule": "insult", "reason": "В посте есть оскорбления."}'
     pid, status = await _route(9601, "🧑 кто знает этого парня, он странный какой-то")
     assert status == "rejected"
     note = [c for c in fake.of("SendMessage") if int(c.chat_id) == 9601][-1]
@@ -77,7 +80,7 @@ async def test_ai_down_does_not_block(app_ready, fake, ai):
 async def test_rules_reject_before_ai_call(app_ready, fake, ai):
     ai["answer"] = '{"verdict": "ok", "reason": ""}'
     before = len(ai["calls"])
-    _, status = await _route(9605, "🧑 продам велосипед, кто купит")
+    _, status = await _route(9605, "🧑 у кого есть закладки, подскажите")
     assert status == "rejected" and len(ai["calls"]) == before  # ИИ не тратится
 
 
@@ -136,7 +139,7 @@ async def _route_photo(uid, text="👩 кто знает девушку на ф�
 
 
 async def test_vision_rejects_photo(app_ready, fake, photo_env):
-    photo_env["vision"] = '{"verdict": "reject", "reason": "На фото ребёнок младше 14 лет."}'
+    photo_env["vision"] = '{"verdict": "reject", "rule": "minor", "reason": "На фото ребёнок младше 14 лет."}'
     assert await _route_photo(9611) == "rejected"
     note = [c for c in fake.of("SendMessage") if int(c.chat_id) == 9611][-1]
     assert "младше 14" in note.text
@@ -270,3 +273,51 @@ async def test_http_402_alerts_admins(app_ready, fake, monkeypatch):
         assert sent and "баланс" in sent[-1]
     finally:
         await runner.cleanup()
+
+
+@pytest.mark.parametrize("text", [
+    "👩 Что за тип @cheettas ?\nУвидела в комментах",
+    "👩 Расскажите про Алину Старшинскую\nХочу познакомиться",
+    "👩 работает завтра каток в мамоново?",
+    "🧑\nпонравился мальчик, дайте юз!!",
+])
+async def test_reallife_posts_not_rejected_without_rule(app_ready, fake, ai, text):
+    """Посты, которые ИИ раньше отклонял «по своему мнению»: без правила
+    отказ не засчитывается."""
+    ai["answer"] = '{"verdict": "reject", "reason": "Непонятно, о ком речь."}'
+    _, status = await _route(9700 + len(text), text)
+    assert status != "rejected"
+
+
+async def test_admin_can_force_publish_rejected(app_ready, fake, ai):
+    from app.database import get_post_status
+    from app.loader import bot
+    from tests.conftest import ADMIN_ID
+    ai["answer"] = '{"verdict": "reject", "rule": "insult", "reason": "оскорбление"}'
+    pid, status = await _route(9690, "🧑 кто знает этого парня, он странный какой-то")
+    assert status == "rejected"
+    await app_ready.feed_update(bot, H.callback_update(ADMIN_ID, f"force_pub_{pid}"))
+    assert await get_post_status(pid) == "published"
+    # Повторное нажатие ничего не ломает
+    await app_ready.feed_update(bot, H.callback_update(ADMIN_ID, f"force_pub_{pid}"))
+    assert await get_post_status(pid) == "published"
+    # Обычный пользователь не может
+    pid2, _ = await _route(9691, "🧑 кто знает этого парня, он странный какой-то тоже")
+    await app_ready.feed_update(bot, H.callback_update(9691, f"force_pub_{pid2}"))
+    assert await get_post_status(pid2) == "rejected"
+
+
+async def test_publish_command_for_old_rejections(app_ready, fake, ai):
+    from app.database import get_post_status
+    from app.loader import bot
+    from tests.conftest import ADMIN_ID
+    ai["answer"] = '{"verdict": "reject", "rule": "insult", "reason": "оскорбление"}'
+    pid, _ = await _route(9692, "🧑 расскажите про парня с автобусной остановки")
+    await app_ready.feed_update(bot, H.message_update(ADMIN_ID, f"/publish {pid} 999999"))
+    assert await get_post_status(pid) == "published"
+    reply = fake.of("SendMessage")[-1].text
+    assert f"#{pid} опубликован" in reply and "999999" in reply
+    # Пользователю команда не видна
+    await app_ready.feed_update(bot, H.message_update(9693, "/start"))
+    await app_ready.feed_update(bot, H.message_update(9693, f"/publish {pid}"))
+    assert "Не совсем понял" in fake.of("SendMessage")[-1].text

@@ -107,7 +107,9 @@ def full_decision(text: str, ocr_text: str, decision, media_reject: Optional[str
     if media_reject:
         return "reject", media_reject
     if decision.learned is not None and decision.learned <= AUTO_REJECT_PROB:
-        return "reject", AUTO_REJECT_REASON
+        # Обученная модель может ошибаться — сомнительный пост решает человек,
+        # а не отклоняется вслепую.
+        return "manual", None
     if decision.blocked:
         return "reject", AUTO_REJECT_REASON
     if media_unverifiable:

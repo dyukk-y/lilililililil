@@ -24,6 +24,7 @@ os.environ.update({
     "ADMINS": "1001",
     "SUPER_ADMINS": "1001",
     "DELETION_REVIEWERS": "1002",
+    "DATA_DIR": _TMP,
     "DB_NAME": os.path.join(_TMP, "test.db"),
     "BACKUP_DIR": os.path.join(_TMP, "backups"),
     "LOG_FILE": os.path.join(_TMP, "bot.log"),
@@ -55,7 +56,7 @@ class FakeSession(BaseSession):
         if name in self.fail_methods:
             raise self.fail_methods[name]
         returning = method.__returning__
-        if name in ("SendMessage", "SendPhoto", "CopyMessage", "SendInvoice", "EditMessageText",
+        if name in ("SendMessage", "SendPhoto", "SendDocument", "CopyMessage", "SendInvoice", "EditMessageText",
                     "EditMessageCaption"):
             chat_id = getattr(method, "chat_id", None) or 1
             if name == "CopyMessage":

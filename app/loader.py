@@ -16,9 +16,10 @@ def _log_file_path() -> str:
     """Лог хранится рядом с базой (по умолчанию /app/data/bot.log), чтобы
     переживать передеплой — как и описано в DEPLOYMENT.md. Раньше лог
     писался в рабочую папку (/app/bot.log) и пропадал при обновлении."""
+    from app.config import in_data_dir
     explicit = os.getenv("LOG_FILE")
     if explicit:
-        return explicit
+        return in_data_dir(explicit, "bot.log")
     return os.path.join(os.path.dirname(os.path.abspath(DB_NAME)) or ".", "bot.log")
 
 

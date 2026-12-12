@@ -71,7 +71,41 @@ if not ADMINS:
 
 MODERATORS: list[int] = []
 
-DB_NAME = os.getenv("DB_NAME", "/app/data/smotrbot.db")
+# ================== ПОСТОЯННОЕ ХРАНИЛИЩЕ ==================
+# Как в проекте sgugit: все данные бота (база, бэкапы, лог) живут в папке
+# data рядом с кодом — в контейнере это /app/data, которую Bothost сохраняет
+# между обновлениями (Persistent Storage). Всё, что лежит вне неё, стирается
+# при каждом деплое.
+#
+# Раньше README называл значением по умолчанию просто «smotrbot.db». Если
+# так и указать DB_NAME в панели, файл оказывался в /app/smotrbot.db — вне
+# постоянной папки — и база «слетала» при каждом передеплое. Теперь любой
+# относительный путь (smotrbot.db, data/smotrbot.db) кладётся в DATA_DIR.
+_PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR = os.path.abspath(os.getenv("DATA_DIR", "").strip() or os.path.join(_PROJECT_DIR, "data"))
+
+
+def in_data_dir(value: str | None, default_name: str) -> str:
+    """Относительный путь -> внутри DATA_DIR; абсолютный — как есть."""
+    value = (value or "").strip() or default_name
+    if value.startswith("sqlite:///"):  # формат DATABASE_URL из sgugit
+        value = value[len("sqlite:///"):]
+    if os.path.isabs(value):
+        return value
+    parts = [p for p in value.replace("\\", "/").split("/") if p and p != "."]
+    if parts and parts[0] == "data":
+        parts = parts[1:]
+    return os.path.join(DATA_DIR, *(parts or [default_name]))
+
+
+DB_NAME = in_data_dir(os.getenv("DB_NAME"), "smotrbot.db")
+
+
+def outside_data_dir(path: str) -> bool:
+    try:
+        return os.path.commonpath([os.path.abspath(path), DATA_DIR]) != DATA_DIR
+    except ValueError:
+        return True
 
 # Список обязательных подписок подгружается из БД при старте
 # (см. app.database.load_subscriptions_from_db). Здесь — лишь
@@ -125,7 +159,12 @@ DUPLICATE_LOOKBACK_HOURS = _optional_int("DUPLICATE_LOOKBACK_HOURS", 72)
 PHOTO_DUPLICATE_LOOKBACK_HOURS = _optional_int("PHOTO_DUPLICATE_LOOKBACK_HOURS", 72)
 
 # ================== РЕЗЕРВНОЕ КОПИРОВАНИЕ БД ==================
-BACKUP_DIR = os.getenv("BACKUP_DIR", "/app/data/backups")
+BACKUP_DIR = in_data_dir(os.getenv("BACKUP_DIR"), "backups")
+# Копия базы в Telegram: одно сообщение у владельца (первый из SUPER_ADMINS,
+# иначе первый из ADMINS), файл в нём обновляется. Сообщение закрепляется —
+# по нему бот сам восстановит базу, если папка data окажется пустой.
+TELEGRAM_BACKUP = 0 if os.getenv("TELEGRAM_BACKUP", "true").lower() in ("0", "false", "no", "off") else 1
+AUTO_RESTORE = 0 if os.getenv("AUTO_RESTORE", "true").lower() in ("0", "false", "no", "off") else 1
 BACKUP_INTERVAL_MINUTES = _optional_int("BACKUP_INTERVAL_MINUTES", 60)
 BACKUP_KEEP_LAST = _optional_int("BACKUP_KEEP_LAST", 48)
 

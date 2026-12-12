@@ -58,3 +58,8 @@ class AdvertisingState(StatesGroup):
 
 class DonationState(StatesGroup):
     wait_amount = State()
+
+
+class BackupRestoreState(StatesGroup):
+    wait_file = State()
+    confirm = State()

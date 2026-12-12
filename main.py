@@ -33,6 +33,7 @@ from app.handlers import (
     author_lookup,
     priority_boost,
     vip,
+    backup_restore,
     payments,
     auto_approve_phrases,
     settings_admin,
@@ -47,6 +48,7 @@ from app.handlers import (
 
 ROUTERS = (
     common.commands_router,  # /cancel и /help работают из любого сценария
+    backup_restore.router,
     start.router,
     subscriptions.router,
     posting.router,
@@ -107,6 +109,14 @@ async def main() -> None:
     logger.info("Запуск бота...")
     from app.config import ADMINS
     logger.info("Администраторов настроено: %s", len(ADMINS))
+    # Сохранность базы (схема как в sgugit): база живёт в постоянной папке
+    # data. Если она оказалась пустой (папку стёрли при деплое) — бот сам
+    # восстанавливает её из локальной копии или закреплённой копии в Telegram.
+    from app import persistence
+    from app.config import AUTO_RESTORE, DB_NAME, DATA_DIR, outside_data_dir
+    logger.info("База данных: %s (постоянная папка: %s)", DB_NAME, DATA_DIR)
+    db_was_empty = persistence.db_is_empty()
+    restored_from = await persistence.auto_restore_if_empty(bot) if AUTO_RESTORE else None
     await init_db()
 
     # Динамические настройки (цены, лимиты, ID чатов и т.д.) — читаются из
@@ -148,6 +158,7 @@ async def main() -> None:
         "публикация по расписанию": lambda: publisher_loop(publish_post),
         "ребалансировка очереди": rebalance_loop,
         "резервное копирование": backup_loop,
+        "копия базы в Telegram": persistence.telegram_backup_loop,
         "заявки на удаление": deletion_expiry_loop,
         "сроки модерации": moderation_expiry_loop,
         "гарантия ускорения": priority_guarantee_loop,
@@ -164,6 +175,20 @@ async def main() -> None:
     await _set_commands()
     logger.info("Бот запущен и готов к работе")
     await alerts.notify_admins("✅ Бот запущен и работает.", key="startup", cooldown=600)
+    if restored_from:
+        await alerts.notify_admins(
+            f"♻️ База была пустой — восстановлена автоматически из {restored_from}.", key="db_restored")
+    elif db_was_empty:
+        await alerts.notify_admins(
+            "⚠️ Бот запущен с <b>пустой базой</b> и не нашёл копию для восстановления.\n"
+            f"Путь к базе: <code>{DB_NAME}</code>\n"
+            "Если данные были — включите на Bothost постоянное хранилище для папки <code>/app/data</code> "
+            "и восстановите базу: /admin → ♻️ Восстановить.", key="db_empty")
+    if outside_data_dir(DB_NAME):
+        await alerts.notify_admins(
+            f"⚠️ База лежит вне постоянной папки: <code>{DB_NAME}</code>. "
+            "При обновлении она может стереться. Уберите DB_NAME из переменных Bothost "
+            f"(по умолчанию база в <code>{DATA_DIR}</code>).", key="db_outside")
     # Накопившиеся за время простоя обновления больше НЕ выбрасываются по
     # умолчанию: среди них могут быть successful_payment — раньше оплата,
     # пришедшая во время перезапуска, просто терялась (звёзды списаны, а

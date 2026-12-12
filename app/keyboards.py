@@ -109,7 +109,8 @@ def admin_menu(is_super_admin: bool = False):
             B(text="⚙️ Настройки", callback_data="settings_list"),
             B(text="💬 Комментарий", callback_data="settings_intro_comment"),
         ])
-        keyboard.append([B(text="📥 Экспорт пользователей", callback_data="export_users")])
+        keyboard.append([B(text="📥 Экспорт пользователей", callback_data="export_users"),
+                         B(text="♻️ Восстановить", callback_data="admin_restore")])
     keyboard.append([B(text="🔄 Обновить", callback_data="admin_panel")])
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 

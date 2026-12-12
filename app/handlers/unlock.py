@@ -15,8 +15,9 @@ complete_unlock, которую payments.py вызывает после успе
 import logging
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, Message, LabeledPrice, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import CallbackQuery, Message, InlineKeyboardMarkup, InlineKeyboardButton
 
+from app.monetization import send_star_invoice
 from app.runtime_settings import get as get_setting
 from app.loader import bot
 from app.database import is_banned, unban_user, log, record_star_purchase
@@ -92,13 +93,13 @@ async def unlock_start(cb: CallbackQuery):
     await cb.answer()
     price = get_setting("UNLOCK_PRICE_STARS")
     payload = f"unlock|{scope}"
-    await cb.message.answer_invoice(
+    await send_star_invoice(
+        cb.message.bot, cb.message.chat.id,
         title=f"Разблокировка {SCOPE_LABELS[scope]}",
         description=f"Снятие блокировки {SCOPE_LABELS[scope]}",
         payload=payload,
-        provider_token="",
-        currency="XTR",
-        prices=[LabeledPrice(label="Разблокировка", amount=price)],
+        label="Разблокировка",
+        amount=price,
     )
 
 

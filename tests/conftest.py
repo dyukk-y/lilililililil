@@ -73,6 +73,8 @@ class FakeSession(BaseSession):
             if status == "kicked":
                 return ChatMemberBanned(user=user, until_date=0)
             return ChatMemberMember(user=user)
+        if name == "CreateInvoiceLink":
+            return "https://t.me/$test_invoice"
         if name == "GetMe":
             return User(id=123456789, is_bot=True, first_name="Bot", username="test_bot")
         if returning is bool or name.startswith(("Answer", "Delete", "Edit", "Pin", "Unpin", "Unban")):

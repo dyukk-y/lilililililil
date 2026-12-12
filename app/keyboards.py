@@ -31,7 +31,8 @@ def main_menu():
             InlineKeyboardButton(text="❓ Помощь", callback_data="faq"),
             InlineKeyboardButton(text="📜 Правила", callback_data="rules"),
         ],
-        [InlineKeyboardButton(text="📢 Реклама", url="https://t.me/smotrmaslyanino_price")],
+        [btn("👑 VIP-статус", "vip"),
+         InlineKeyboardButton(text="📢 Реклама", url="https://t.me/smotrmaslyanino_price")],
         [
             InlineKeyboardButton(text="⭐ Stars", url="https://t.me/theyasha_bot?start=ref_6702947726"),
             InlineKeyboardButton(text="🔒 VPN", url="https://t.me/YashaVPN_robot?start=anhVIOjJ"),
@@ -42,6 +43,7 @@ def profile_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📋 Мои посты", callback_data="my_posts"),
          InlineKeyboardButton(text="❤️ Пожертвовать", callback_data="donate")],
+        [btn("👑 VIP-статус", "vip")],
         [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu")]
     ])
 
@@ -355,11 +357,14 @@ def deletion_resolved_keyboard(text: str) -> InlineKeyboardMarkup:
 
 
 # ================== ПОИСК АВТОРА ПОСТА (платная расшифровка) ==================
-def author_reveal_keyboard(post_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [btn("🔓 Расшифровать", f"reveal_author_{post_id}", style=PRIMARY)],
-        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu")]
-    ])
+def author_reveal_keyboard(post_id: int, vip_reveals_left: int = 0) -> InlineKeyboardMarkup:
+    rows = []
+    if vip_reveals_left > 0:
+        rows.append([btn(f"👑 Бесплатно по VIP (осталось {vip_reveals_left})",
+                         f"vip_reveal_{post_id}", style=SUCCESS)])
+    rows.append([btn("🔓 Расшифровать", f"reveal_author_{post_id}", style=PRIMARY)])
+    rows.append([InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def author_revealed_keyboard(author_id: int | None = None, username: str | None = None) -> InlineKeyboardMarkup:
     rows = []
@@ -416,10 +421,36 @@ def priority_admin_keyboard(post_id: int) -> InlineKeyboardMarkup:
 
 
 # ================== УСКОРЕНИЕ ПРОВЕРКИ ПОСТА ==================
-def priority_boost_keyboard(post_id: int) -> InlineKeyboardMarkup:
+def priority_boost_keyboard(post_id: int, price: int | None = None) -> InlineKeyboardMarkup:
+    label = f"⚡ Ускорить за {price} ⭐" if price else "⚡ Ускорить проверку"
     return InlineKeyboardMarkup(inline_keyboard=[
-        [btn("⚡ Ускорить проверку", f"priority_boost_{post_id}", style=PRIMARY)]
+        [btn(label, f"priority_boost_{post_id}", style=PRIMARY)],
+        [btn("👑 VIP: все посты в приоритете", "vip")],
     ])
+
+
+def resubmit_keyboard(post_id: int, price: int, vip: bool) -> InlineKeyboardMarkup:
+    label = "🔁 Отправить снова (VIP, бесплатно)" if vip else f"🔁 Отправить снова с приоритетом · {price} ⭐"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [btn(label, f"resubmit_{post_id}", style=PRIMARY)],
+        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu")],
+    ])
+
+
+def vip_keyboard(invoice_link: str | None, active: bool, canceled: bool,
+                 shop_button: InlineKeyboardButton | None) -> InlineKeyboardMarkup:
+    rows = []
+    if not active and invoice_link:
+        rows.append([btn("👑 Оформить VIP", url=invoice_link, style=SUCCESS)])
+    if active:
+        if canceled:
+            rows.append([btn("🔄 Включить автопродление", "vip_renew_on", style=SUCCESS)])
+        else:
+            rows.append([btn("⏸ Отключить автопродление", "vip_renew_off")])
+    if shop_button and not active:
+        rows.append([shop_button])
+    rows.append([InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 # ================== РЕКЛАМНЫЕ ПОСТЫ ==================
@@ -499,10 +530,13 @@ def published_author_keyboard(post_id: int, link: str | None) -> InlineKeyboardM
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def pin_hours_keyboard(post_id: int, hours_options, price_per_hour: int) -> InlineKeyboardMarkup:
+def pin_hours_keyboard(post_id: int, prices: Dict[int, int]) -> InlineKeyboardMarkup:
+    """prices — {часы: цена}. Самый выгодный (последний) срок отмечен 🔥."""
+    last = max(prices) if prices else None
     buttons = [
-        btn(f"{h} ч · {h * price_per_hour} ⭐", f"pin_buy_{post_id}_{h}", style=PRIMARY)
-        for h in hours_options
+        btn(f"{'🔥 ' if h == last and len(prices) > 1 else ''}{h} ч · {p} ⭐", f"pin_buy_{post_id}_{h}",
+            style=SUCCESS if h == last and len(prices) > 1 else PRIMARY)
+        for h, p in prices.items()
     ]
     rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
     rows.append([InlineKeyboardButton(text="❌ Не нужно", callback_data="pin_cancel")])

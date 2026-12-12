@@ -351,7 +351,8 @@ async def _publish_suggested(post_id: int, dm_chat_id: int, dm_message_id: int,
     return True, "published"
 
 
-async def reject_post(post_id: int, moderator_id: Optional[int] = None, reason: str = "") -> bool:
+async def reject_post(post_id: int, moderator_id: Optional[int] = None, reason: str = "",
+                      offer_resubmit: bool = False) -> bool:
     """Атомарно отклоняет пост и выполняет общие побочные действия.
 
     Все точки отклонения (модератор, админ, приоритетная заявка и таймаут)
@@ -389,14 +390,15 @@ async def reject_post(post_id: int, moderator_id: Optional[int] = None, reason: 
             logger.info("Не удалось отклонить предложенный пост #%s в Telegram: %s", post_id, e)
     else:
         try:
-            await bot.send_message(
-                chat_id=user_id,
-                text=(
-                    f"❌ <b>Пост #{post_id} отклонён.</b>\n\n"
-                    f"📝 Причина: {escape(reason or 'Не указана')}"
-                ),
-                parse_mode="HTML",
+            text = (
+                f"❌ <b>Пост #{post_id} отклонён.</b>\n\n"
+                f"📝 Причина: {escape(reason or 'Не указана')}"
             )
+            markup = None
+            if offer_resubmit:
+                extra, markup = await _resubmit_offer(post_id, user_id)
+                text += extra
+            await bot.send_message(chat_id=user_id, text=text, parse_mode="HTML", reply_markup=markup)
         except Exception:
             # Пользователь мог заблокировать бота — это не должно отменять уже
             # успешно зафиксированное решение в БД.
@@ -774,6 +776,7 @@ async def _handle_expired_review(post_id: int) -> None:
     ok = await reject_post(
         post_id, moderator_id=None,
         reason=f"Автоматический отказ: решение не было принято в течение {timeout_hours} ч.",
+        offer_resubmit=True,
     )
     if ok:
         await log("moderation_expired", f"post #{post_id} auto-rejected (timeout)")
@@ -809,13 +812,13 @@ async def screen_photo(photo_file_id: str) -> Tuple[bool, Optional[str], float]:
 
 
 # ================== ПРИОРИТЕТНОЕ УСКОРЕНИЕ ПРОВЕРКИ (Telegram Stars) ==================
-async def apply_priority_boost(post_id: int, payer_id: int) -> None:
+async def apply_priority_boost(post_id: int, payer_id: int, header: Optional[str] = None) -> None:
     post = await get_post_by_id(post_id)
     if not post:
         return
     if post[5] == "approved":
         await approve_and_schedule(post_id, datetime.now(TIMEZONE))
-    await _notify_admins_priority(post_id, payer_id)
+    await _notify_admins_priority(post_id, payer_id, header=header)
     await log("priority_boost", f"post #{post_id} boosted by user {payer_id}")
 
 
@@ -831,14 +834,147 @@ async def publish_priority_post(post_id: int, admin_id: int) -> Tuple[bool, str]
     return await publish_post(post_id, moderator_id=admin_id)
 
 
-async def _notify_admins_priority(post_id: int, payer_id: int) -> None:
+async def start_priority(post_id: int, user_id: int, charge_id: Optional[str] = None,
+                         amount: int = 0, header: Optional[str] = None) -> datetime:
+    """Ставит пост в приоритет и на контроль гарантии. Для платного ускорения
+    передаётся charge_id — по нему звёзды вернутся, если модераторы не
+    успеют за PRIORITY_GUARANTEE_HOURS. Для VIP charge_id нет: возврата нет,
+    но напоминания админам идут так же."""
+    from app.database import add_priority_boost
+    deadline = await add_priority_boost(post_id, user_id, charge_id, amount,
+                                        get_setting("PRIORITY_GUARANTEE_HOURS"))
+    if header is None:
+        header = "👑 <b>VIP: приоритетная проверка</b>" if charge_id is None else None
+    await apply_priority_boost(post_id, user_id, header=header)
+    return deadline
+
+
+async def refund_stars(user_id: int, charge_id: str, amount: int, post_id: Optional[int], why: str) -> bool:
+    """Возврат звёзд. Возврат записывается отрицательной суммой, чтобы
+    статистика выручки оставалась честной."""
+    from app.database import record_star_purchase
+    try:
+        await bot.refund_star_payment(user_id=user_id, telegram_payment_charge_id=charge_id)
+    except Exception:
+        logger.exception("Не удалось вернуть звёзды пользователю %s (charge %s)", user_id, charge_id)
+        await log("refund_failed", f"user {user_id} charge {charge_id}: {why}")
+        return False
+    await record_star_purchase(user_id, "refund", post_id, -abs(amount), None)
+    await log("refund", f"user {user_id} charge {charge_id} ({amount}⭐): {why}")
+    return True
+
+
+_IN_PROGRESS_STATUSES = ("moderation", "approved", "publishing")
+
+
+async def check_priority_guarantees() -> None:
+    """Один проход контроля гарантии (вызывается раз в минуту):
+    - пост обработан → заявка закрыта;
+    - срок вышел → звёзды возвращаются автоматически (VIP — без возврата);
+    - иначе раз в PRIORITY_REMIND_MINUTES напоминаем админам."""
+    from app.database import claim_priority_boost, get_pending_priority_boosts, touch_priority_reminder
+    now = datetime.now(TIMEZONE).replace(tzinfo=None)
+    remind_every = timedelta(minutes=get_setting("PRIORITY_REMIND_MINUTES"))
+    for boost_id, post_id, user_id, charge_id, amount, _created, deadline_s, last_rem_s, status in \
+            await get_pending_priority_boosts():
+        try:
+            if status not in _IN_PROGRESS_STATUSES:
+                await claim_priority_boost(boost_id, "done")
+                continue
+            deadline = datetime.fromisoformat(deadline_s)
+            if now >= deadline:
+                if not charge_id:
+                    await claim_priority_boost(boost_id, "expired")
+                    continue
+                if not await claim_priority_boost(boost_id, "refunded"):
+                    continue
+                hours = get_setting("PRIORITY_GUARANTEE_HOURS")
+                if await refund_stars(user_id, charge_id, amount or 0, post_id,
+                                      f"гарантия ускорения поста #{post_id} не выполнена"):
+                    try:
+                        await bot.send_message(
+                            user_id,
+                            f"💸 <b>Звёзды за ускорение поста #{post_id} возвращены</b>\n\n"
+                            f"Модераторы не успели проверить пост за {hours} ч — "
+                            f"{amount} ⭐ уже вернулись на ваш счёт. Пост остаётся в очереди.",
+                            parse_mode="HTML",
+                        )
+                    except Exception:
+                        logger.info("Не удалось сообщить %s о возврате звёзд", user_id)
+                else:
+                    from app.alerts import notify_admins
+                    await notify_admins(
+                        f"⚠️ Не удалось автоматически вернуть {amount} ⭐ пользователю "
+                        f"<code>{user_id}</code> за ускорение поста #{post_id}. Верните вручную.",
+                        key=f"refund_{boost_id}", cooldown=3600,
+                    )
+                continue
+            last = datetime.fromisoformat(last_rem_s) if last_rem_s else now
+            if now - last >= remind_every:
+                left = max(1, int((deadline - now).total_seconds() // 60))
+                waited = max(1, int((now - datetime.fromisoformat(_created)).total_seconds() // 60))
+                tail = (f"Автовозврат {amount} ⭐ через {left} мин." if charge_id
+                        else f"Гарантия VIP истекает через {left} мин.")
+                await _notify_admins_priority(
+                    post_id, user_id,
+                    header=f"⏰ <b>Напоминание: приоритетный пост ждёт {waited} мин</b>\n{tail}",
+                )
+                await touch_priority_reminder(boost_id)
+        except Exception:
+            logger.exception("Ошибка контроля гарантии ускорения #%s", boost_id)
+
+
+async def priority_guarantee_loop() -> None:
+    while True:
+        try:
+            await check_priority_guarantees()
+        except Exception:
+            logger.exception("Ошибка в цикле гарантии ускорения")
+        await asyncio.sleep(60)
+
+
+async def _resubmit_offer(post_id: int, user_id: int):
+    """Текст и кнопка «отправить снова с приоритетом» для поста, который
+    отклонили только потому, что модераторы не успели."""
+    from app.database import is_vip
+    from app.keyboards import resubmit_keyboard
+    vip = await is_vip(user_id)
+    price = get_setting("PRIORITY_BOOST_PRICE_STARS")
+    hours = get_setting("PRIORITY_GUARANTEE_HOURS")
+    if vip:
+        extra = ("\n\n👑 Модераторы не успели проверить пост. Как VIP вы можете бесплатно "
+                 "отправить его снова — с приоритетной проверкой.")
+    else:
+        extra = ("\n\n🔁 Модераторы не успели проверить пост. Отправьте его снова с приоритетом: "
+                 f"проверка в течение {hours} ч, иначе звёзды вернутся автоматически.")
+    return extra, resubmit_keyboard(post_id, price, vip)
+
+
+async def resubmit_post(original_post_id: int, user_id: int) -> Optional[int]:
+    """Создаёт копию отклонённого поста и прогоняет её через обычный конвейер.
+    Возвращает id нового поста или None, если исходный пост не найден."""
+    from app.database import create_post, get_post_reject_info
+    info = await get_post_reject_info(original_post_id)
+    if not info:
+        return None
+    _uid, text, photo, *_ = info
+    new_id = await create_post(user_id, text, photo)
+    await log("resubmit", f"post #{original_post_id} resubmitted as #{new_id} by {user_id}")
+    try:
+        await route_new_post(new_id, photo_checked=bool(photo))
+    except Exception:
+        logger.exception("Не удалось маршрутизировать повторно отправленный пост #%s", new_id)
+    return new_id
+
+
+async def _notify_admins_priority(post_id: int, payer_id: int, header: Optional[str] = None) -> None:
     post = await get_post_by_id(post_id)
     if not post:
         return
     text_preview = escape((post[2] or "")[:150])
     username = await get_username_by_user_id(payer_id)
     text = (
-        "🚀 <b>Приоритетная публикация</b>\n\n"
+        f"{header or '🚀 <b>Приоритетная публикация</b>'}\n\n"
         f"👤 Пользователь: @{escape(username) if username else 'без username'}\n"
         f"🆔 ID: <code>{payer_id}</code>\n"
         f"📌 Пост: <b>#{post_id}</b>\n\n"

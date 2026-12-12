@@ -1,27 +1,36 @@
 """
 Платное ускорение проверки поста ("⚡ Ускорить проверку" под сообщением
-"Ваш пост отправлен на модерацию").
+"Ваш пост отправлен на модерацию") и повторная отправка поста, который
+отклонили только потому, что модераторы не успели ("🔁 Отправить снова").
 
-Оплата PRIORITY_BOOST_PRICE_STARS звёзд -> бот переставляет пост (если он
-уже в очереди на автопубликацию) на ближайший возможный момент и шлёт всем
-администраторам пометку "приоритетная публикация". Обработка
+Гарантия: оплаченный пост проверяют в течение PRIORITY_GUARANTEE_HOURS,
+иначе звёзды возвращаются автоматически (services.check_priority_guarantees),
+а админам до этого приходят напоминания. Обработка
 pre_checkout_query/successful_payment централизована в handlers/payments.py.
 """
 import logging
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message, LabeledPrice, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import CallbackQuery, Message, InlineKeyboardMarkup, InlineKeyboardButton
 
 from app.auth import is_admin
 from app.runtime_settings import get as get_setting
-from app.database import is_banned, get_post_by_id, record_star_purchase
-from app.services import apply_priority_boost, publish_priority_post
+from app.database import (
+    get_post_by_id, get_post_reject_info, get_star_purchase, has_pending_priority, is_banned, is_vip,
+    record_star_purchase,
+)
+from app.keyboards import menu_btn
+from app.monetization import send_star_invoice
+from app.services import publish_priority_post, refund_stars, resubmit_post, start_priority
 from app.states import AdminPostState
+from app.tg_ui import tg_time
 
 logger = logging.getLogger(__name__)
 
 router = Router()
+
+RESUBMIT_REASON_MARK = "решение не было принято"
 
 
 @router.callback_query(F.data.startswith("priority_boost_"))
@@ -43,32 +52,131 @@ async def priority_boost_start(cb: CallbackQuery):
     if post[5] not in ("moderation", "approved"):
         return await cb.answer("❌ Этот пост уже обработан, ускорять больше нечего.", show_alert=True)
 
+    if await has_pending_priority(post_id):
+        return await cb.answer("✅ Пост уже в приоритете — модераторы уведомлены.", show_alert=True)
+
     await cb.answer()
     price = get_setting("PRIORITY_BOOST_PRICE_STARS")
-    payload = f"priority|{post_id}|{cb.from_user.id}"
-    await cb.message.bot.send_invoice(
-        chat_id=cb.message.chat.id,
+    hours = get_setting("PRIORITY_GUARANTEE_HOURS")
+    await send_star_invoice(
+        cb.message.bot, cb.message.chat.id,
         title="Ускорение проверки поста",
-        description=f"Приоритетная проверка и публикация поста #{post_id} — вне общей очереди",
-        payload=payload,
-        provider_token="",
-        currency="XTR",
-        prices=[LabeledPrice(label="Ускорение проверки", amount=price)],
+        description=(f"Пост #{post_id} проверят вне общей очереди в течение {hours} ч. "
+                     "Не успеют — звёзды вернутся автоматически."),
+        payload=f"priority|{post_id}|{cb.from_user.id}",
+        label="Ускорение проверки",
+        amount=price,
     )
 
 
 async def complete_priority_boost(msg: Message, post_id: int) -> None:
     """Вызывается из handlers/payments.py после успешной оплаты."""
     payment = msg.successful_payment
-    await record_star_purchase(
-        msg.from_user.id, "priority_boost", post_id, payment.total_amount, payment.telegram_payment_charge_id
+    charge_id = payment.telegram_payment_charge_id
+    if not await record_star_purchase(msg.from_user.id, "priority_boost", post_id, payment.total_amount, charge_id):
+        return  # повторная доставка того же платежа
+
+    post = await get_post_by_id(post_id)
+    if not post or post[5] not in ("moderation", "approved"):
+        # Пост успели обработать между счётом и оплатой — ускорять нечего.
+        await refund_stars(msg.from_user.id, charge_id, payment.total_amount, post_id,
+                           "пост уже обработан к моменту оплаты ускорения")
+        await msg.answer("ℹ️ Пост уже обработан, поэтому звёзды за ускорение возвращены.",
+                         reply_markup=menu_btn())
+        return
+
+    deadline = await start_priority(post_id, msg.from_user.id, charge_id, payment.total_amount)
+    await msg.answer(
+        "🚀 <b>Оплата получена! Пост поставлен в приоритет.</b>\n\n"
+        f"Модераторы проверят его до {tg_time(deadline, '%H:%M')}. "
+        "Если не успеют — звёзды вернутся автоматически.",
+        parse_mode="HTML",
+        reply_markup=menu_btn(),
     )
 
-    await apply_priority_boost(post_id, msg.from_user.id)
 
+# ================== ПОВТОРНАЯ ОТПРАВКА С ПРИОРИТЕТОМ ==================
+async def validate_resubmit(payer_id: int, post_id: int) -> str | None:
+    """Текст ошибки или None. Используется и перед счётом, и в pre_checkout."""
+    info = await get_post_reject_info(post_id)
+    if not info:
+        return "Пост не найден."
+    user_id, _text, _photo, status, _moderator, reason, source = info
+    if user_id != payer_id:
+        return "Это не ваш пост."
+    if source != "bot" or status != "rejected" or RESUBMIT_REASON_MARK not in (reason or ""):
+        return "Повторно можно отправить только пост, который модераторы не успели проверить."
+    if await get_star_purchase(payer_id, post_id, "resubmit"):
+        return "Этот пост уже отправлен повторно."
+    return None
+
+
+@router.callback_query(F.data.startswith("resubmit_"))
+async def resubmit_start(cb: CallbackQuery):
+    if await is_banned(cb.from_user.id):
+        return await cb.answer("🚫 Вы заблокированы.", show_alert=True)
+    try:
+        post_id = int(cb.data.split("_")[1])
+    except (ValueError, IndexError):
+        return await cb.answer("❌ Неверный запрос.", show_alert=True)
+    error = await validate_resubmit(cb.from_user.id, post_id)
+    if error:
+        return await cb.answer(f"❌ {error}", show_alert=True)
+
+    if await is_vip(cb.from_user.id):
+        if not await record_star_purchase(cb.from_user.id, "resubmit", post_id, 0, None):
+            return await cb.answer("❌ Этот пост уже отправлен повторно.", show_alert=True)
+        await cb.answer()
+        await _do_resubmit(cb.message, cb.from_user.id, post_id, charge_id=None, amount=0)
+        return
+
+    await cb.answer()
+    price = get_setting("PRIORITY_BOOST_PRICE_STARS")
+    hours = get_setting("PRIORITY_GUARANTEE_HOURS")
+    await send_star_invoice(
+        cb.message.bot, cb.message.chat.id,
+        title="Повторная отправка с приоритетом",
+        description=(f"Пост #{post_id} уйдёт на проверку снова — вне общей очереди, в течение {hours} ч. "
+                     "Не успеют — звёзды вернутся автоматически."),
+        payload=f"resubmit|{post_id}|{cb.from_user.id}",
+        label="Повторная отправка",
+        amount=price,
+    )
+
+
+async def complete_resubmit(msg: Message, post_id: int) -> None:
+    """Вызывается из handlers/payments.py после успешной оплаты."""
+    payment = msg.successful_payment
+    charge_id = payment.telegram_payment_charge_id
+    if not await record_star_purchase(msg.from_user.id, "resubmit", post_id, payment.total_amount, charge_id):
+        return  # повторная доставка того же платежа
+    await _do_resubmit(msg, msg.from_user.id, post_id, charge_id=charge_id, amount=payment.total_amount)
+
+
+async def _do_resubmit(msg: Message, user_id: int, post_id: int, charge_id: str | None, amount: int) -> None:
+    new_id = await resubmit_post(post_id, user_id)
+    new_post = await get_post_by_id(new_id) if new_id else None
+    if not new_post or new_post[5] not in ("moderation", "approved"):
+        # Пост не прошёл автоматическую проверку заново — деньги не берём.
+        if charge_id:
+            await refund_stars(user_id, charge_id, amount, post_id, "повторный пост не прошёл автопроверку")
+        await msg.answer(
+            "❌ Повторно отправленный пост не прошёл автоматическую проверку."
+            + (" Звёзды возвращены." if charge_id else ""),
+            reply_markup=menu_btn(),
+        )
+        return
+    deadline = await start_priority(
+        new_id, user_id, charge_id, amount,
+        header=None if charge_id else "👑 <b>VIP: повторная отправка, приоритетная проверка</b>",
+    )
+    guarantee = ("Если не успеют — звёзды вернутся автоматически." if charge_id
+                 else "👑 Бесплатно по VIP-статусу.")
     await msg.answer(
-        "🚀 Оплата получена! Ваш пост поставлен в приоритет, "
-        "администраторы уведомлены.",
+        f"🔁 <b>Пост отправлен снова как #{new_id}</b>\n\n"
+        f"Он в приоритете: модераторы проверят его до {tg_time(deadline, '%H:%M')}. {guarantee}",
+        parse_mode="HTML",
+        reply_markup=menu_btn(),
     )
 
 

@@ -162,6 +162,26 @@ UNLOCK_PRICE_STARS = _optional_int("UNLOCK_PRICE_STARS", 50)
 # Цена за 1 час закрепа; варианты длительности — PIN_HOURS_OPTIONS.
 PIN_PRICE_STARS_PER_HOUR = _optional_int("PIN_PRICE_STARS_PER_HOUR", 15)
 PIN_HOURS_OPTIONS = (1, 3, 6, 12, 24)
+# Цены закрепа по срокам «часы:звёзды» — чем дольше, тем дешевле час.
+# Редактируется в админ-панели (⭐ Цены). PIN_PRICE_STARS_PER_HOUR больше
+# не используется и оставлен только для совместимости со старыми .env.
+PIN_PRICES = os.getenv("PIN_PRICES", "1:15,3:39,6:69,12:99,24:125")
+
+# ================== ГАРАНТИЯ ПЛАТНОГО УСКОРЕНИЯ ==================
+# Оплаченный пост должен быть проверен за столько часов, иначе звёзды
+# возвращаются автоматически. Пока пост ждёт — администраторам приходят
+# напоминания раз в PRIORITY_REMIND_MINUTES минут.
+PRIORITY_GUARANTEE_HOURS = _optional_int("PRIORITY_GUARANTEE_HOURS", 3)
+PRIORITY_REMIND_MINUTES = _optional_int("PRIORITY_REMIND_MINUTES", 60)
+
+# ================== VIP-ПОДПИСКА (Telegram Stars, раз в 30 дней) ==================
+VIP_PRICE_STARS = _optional_int("VIP_PRICE_STARS", 299)
+VIP_FREE_REVEALS = _optional_int("VIP_FREE_REVEALS", 2)
+VIP_PIN_DISCOUNT_PERCENT = _optional_int("VIP_PIN_DISCOUNT_PERCENT", 20)
+
+# ================== ССЫЛКА «КУПИТЬ ЗВЁЗДЫ» РЯДОМ С КАЖДОЙ ОПЛАТОЙ ==================
+STARS_SHOP_URL = os.getenv("STARS_SHOP_URL", "https://t.me/theyasha_bot?start=ref_6702947726")
+STARS_SHOP_LABEL = os.getenv("STARS_SHOP_LABEL", "💫 Не хватает звёзд? Купить")
 
 # ================== УВЕДОМЛЕНИЕ АВТОРУ О ПУБЛИКАЦИИ ==================
 # 1 — автор получает сообщение «пост опубликован» со ссылкой на пост.

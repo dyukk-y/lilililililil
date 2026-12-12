@@ -9,14 +9,14 @@
 import logging
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, LabeledPrice, Message
+from aiogram.types import CallbackQuery, Message
 
-from app.config import PIN_HOURS_OPTIONS
 from app.database import (
     add_post_pin, get_active_pin, get_post_by_id, get_post_channel_message_id, log, record_star_purchase,
 )
 from app.keyboards import menu_btn, pin_hours_keyboard
 from app.loader import bot
+from app.monetization import pin_discount_for, pin_price_table, send_star_invoice
 from app.runtime_settings import get as get_setting
 from app.tg_ui import send_with_effect, tg_time
 
@@ -26,7 +26,7 @@ router = Router()
 
 async def validate_pin_order(payer_id: int, post_id: int, hours: int) -> str | None:
     """Текст ошибки или None. Используется и перед счётом, и в pre_checkout."""
-    if hours not in PIN_HOURS_OPTIONS:
+    if hours not in pin_price_table():
         return "Недоступный срок закрепа."
     post = await get_post_by_id(post_id)
     if not post:
@@ -44,20 +44,28 @@ async def pin_offer(cb: CallbackQuery):
         post_id = int(cb.data.rsplit("_", 1)[1])
     except (ValueError, IndexError):
         return await cb.answer("❌ Неверный запрос.", show_alert=True)
-    error = await validate_pin_order(cb.from_user.id, post_id, PIN_HOURS_OPTIONS[0])
+    error = await validate_pin_order(cb.from_user.id, post_id, next(iter(pin_price_table())))
     if error:
         return await cb.answer(f"❌ {error}", show_alert=True)
 
-    price = get_setting("PIN_PRICE_STARS_PER_HOUR")
+    discount = await pin_discount_for(cb.from_user.id)
+    prices = pin_price_table(discount)
+    hours_min = min(prices)
+    hour_price = prices[hours_min] / hours_min
+    best_h = max(prices)
+    best_saving = round(100 - prices[best_h] / (hour_price * best_h) * 100) if best_h != hours_min else 0
     active = await get_active_pin(post_id)
     note = "\n\n📌 Пост уже закреплён — покупка продлит закреп." if active else ""
+    vip_line = f"\n👑 Ваша VIP-скидка {discount}% уже учтена." if discount else ""
+    saving_line = (f"\n🔥 Выгоднее всего — {best_h} ч: экономия {best_saving}% "
+                   f"по сравнению с почасовой ценой.") if best_saving > 0 else ""
     await cb.answer()
     await cb.message.answer(
         f"📌 <b>Закрепить пост #{post_id}</b>\n\n"
-        f"Пост будет висеть вверху канала выбранное время, потом закреп снимется "
-        f"автоматически.\nЦена: <b>{price} ⭐ за час</b>.{note}",
+        "Пост будет висеть вверху канала выбранное время, потом закреп снимется "
+        f"автоматически.{saving_line}{vip_line}{note}",
         parse_mode="HTML",
-        reply_markup=pin_hours_keyboard(post_id, PIN_HOURS_OPTIONS, price),
+        reply_markup=pin_hours_keyboard(post_id, prices),
     )
 
 
@@ -81,14 +89,15 @@ async def pin_buy(cb: CallbackQuery):
     if error:
         return await cb.answer(f"❌ {error}", show_alert=True)
 
-    price = get_setting("PIN_PRICE_STARS_PER_HOUR") * hours
+    price = pin_price_table(await pin_discount_for(cb.from_user.id))[hours]
     await cb.answer()
-    await cb.message.answer_invoice(
+    await send_star_invoice(
+        cb.message.bot, cb.message.chat.id,
         title=f"Закреп поста на {hours} ч",
         description=f"Закрепление поста #{post_id} вверху канала на {hours} ч.",
         payload=f"pin|{post_id}|{hours}",
-        currency="XTR",
-        prices=[LabeledPrice(label=f"Закреп {hours} ч", amount=price)],
+        label=f"Закреп {hours} ч",
+        amount=price,
     )
 
 

@@ -4,10 +4,11 @@ import os
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message, LabeledPrice
+from aiogram.types import CallbackQuery, Message
 
 from app.config import ADMINS_CHAT_ID
 from app.database import record_star_purchase
+from app.monetization import send_star_invoice
 from app.runtime_settings import get as get_setting
 from app.states import DonationState
 from app.utils import h
@@ -58,12 +59,13 @@ async def donation_amount(msg: Message, state: FSMContext):
         "Нажмите кнопку оплаты ниже, чтобы завершить пожертвование."
     )
 
-    await msg.answer_invoice(
+    await send_star_invoice(
+        msg.bot, msg.chat.id,
         title="Пожертвование",
         description=f"Добровольное пожертвование боту: {amount} Stars",
         payload=f"donation|{msg.from_user.id}|{amount}",
-        currency="XTR",
-        prices=[LabeledPrice(label="Пожертвование", amount=amount)],
+        label="Пожертвование",
+        amount=amount,
     )
 
 

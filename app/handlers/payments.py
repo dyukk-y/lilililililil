@@ -15,7 +15,8 @@ from aiogram import F, Router
 from aiogram.types import Message, PreCheckoutQuery
 
 from app.handlers.author_lookup import complete_author_reveal
-from app.handlers.priority_boost import complete_priority_boost
+from app.handlers.priority_boost import complete_priority_boost, complete_resubmit, validate_resubmit
+from app.handlers.vip import complete_vip
 from app.handlers.unlock import complete_unlock
 from app.handlers.donation import complete_donation
 from app.handlers.post_pin import complete_pin, validate_pin_order
@@ -72,6 +73,18 @@ async def _validate_payload(payload: str, payer_id: int) -> str | None:
     if kind == "pin" and len(parts) == 3:
         return await validate_pin_order(payer_id, int(parts[1]), int(parts[2]))
 
+    if kind == "resubmit" and len(parts) == 3:
+        if int(parts[2]) != payer_id:
+            return "Счёт выставлен другому пользователю."
+        return await validate_resubmit(payer_id, int(parts[1]))
+
+    if kind == "vip" and len(parts) == 2:
+        # Продления подписки тоже могут приходить сюда — их не отклоняем,
+        # проверяем только, что счёт выставлен этому пользователю.
+        if int(parts[1]) != payer_id:
+            return "Счёт выставлен другому пользователю."
+        return None
+
     if kind == "donation" and len(parts) == 3:
         if int(parts[1]) != payer_id:
             return "Счёт выставлен другому пользователю."
@@ -121,6 +134,14 @@ async def process_successful_payment(msg: Message):
 
         if parts[0] == "pin" and len(parts) == 3:
             await complete_pin(msg, int(parts[1]), int(parts[2]))
+            return
+
+        if parts[0] == "resubmit" and len(parts) == 3:
+            await complete_resubmit(msg, int(parts[1]))
+            return
+
+        if parts[0] == "vip" and len(parts) == 2:
+            await complete_vip(msg)
             return
 
         if parts[0] == "donation" and len(parts) == 3:

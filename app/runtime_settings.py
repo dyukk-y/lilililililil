@@ -73,7 +73,14 @@ SETTINGS_SCHEMA: Dict[str, Tuple[type, str]] = {
     "AUTHOR_LOOKUP_PRICE_STARS": (int, "Цена расшифровки автора, ⭐"),
     "PRIORITY_BOOST_PRICE_STARS": (int, "Цена ускорения проверки, ⭐"),
     "UNLOCK_PRICE_STARS": (int, "Цена разблокировки (бот/канал/комментарии), ⭐"),
-    "PIN_PRICE_STARS_PER_HOUR": (int, "Цена закрепа своего поста за 1 час, ⭐"),
+    "PIN_PRICES": (str, "Цены закрепа «часы:звёзды» через запятую"),
+    "PRIORITY_GUARANTEE_HOURS": (int, "Гарантия ускорения: проверка за, ч"),
+    "PRIORITY_REMIND_MINUTES": (int, "Напоминать админам об оплаченных, мин"),
+    "VIP_PRICE_STARS": (int, "VIP-подписка на 30 дней, ⭐"),
+    "VIP_FREE_REVEALS": (int, "VIP: бесплатных расшифровок в месяц"),
+    "VIP_PIN_DISCOUNT_PERCENT": (int, "VIP: скидка на закреп, %"),
+    "STARS_SHOP_URL": (str, "Ссылка «купить звёзды» у оплаты"),
+    "STARS_SHOP_LABEL": (str, "Текст кнопки «купить звёзды»"),
     "NOTIFY_AUTHOR_ON_PUBLISH": (int, "Сообщать автору о публикации (0/1)"),
     "RICH_MESSAGES": (int, "Таблицы в админ-панели (0/1)"),
     "AUTOPILOT_TEXT": (int, "Автопилот для текста (0/1)"),
@@ -112,7 +119,9 @@ SETTINGS_CATEGORIES: List[Tuple[str, List[str]]] = [
     ("🤖 Автопилот", ["AUTOPILOT_TEXT", "AUTOPILOT_DECIDE_HOURS", "AUTOPILOT_TRUSTED_PHOTOS",
                       "TRUSTED_MIN_PUBLISHED", "AUTOBAN_ENABLED", "AUTOBAN_VIOLATIONS"]),
     ("⭐ Цены", ["AUTHOR_LOOKUP_PRICE_STARS", "PRIORITY_BOOST_PRICE_STARS", "UNLOCK_PRICE_STARS",
-               "PIN_PRICE_STARS_PER_HOUR"]),
+               "PIN_PRICES", "PRIORITY_GUARANTEE_HOURS", "PRIORITY_REMIND_MINUTES",
+               "STARS_SHOP_URL", "STARS_SHOP_LABEL"]),
+    ("👑 VIP", ["VIP_PRICE_STARS", "VIP_FREE_REVEALS", "VIP_PIN_DISCOUNT_PERCENT"]),
     ("🗄 Копии и вид", ["BACKUP_INTERVAL_MINUTES", "BACKUP_KEEP_LAST", "RICH_MESSAGES"]),
 ]
 
@@ -259,7 +268,12 @@ async def set_value(key: str, raw_value: str) -> Tuple[bool, str]:
         "AUTHOR_LOOKUP_PRICE_STARS": (1, 1_000_000),
         "PRIORITY_BOOST_PRICE_STARS": (1, 1_000_000),
         "UNLOCK_PRICE_STARS": (1, 1_000_000),
-        "PIN_PRICE_STARS_PER_HOUR": (1, 100_000),
+        "PRIORITY_GUARANTEE_HOURS": (1, 72),
+        "PRIORITY_REMIND_MINUTES": (5, 1440),
+        # Telegram ограничивает цену подписки 10 000 звёзд.
+        "VIP_PRICE_STARS": (1, 10_000),
+        "VIP_FREE_REVEALS": (0, 100),
+        "VIP_PIN_DISCOUNT_PERCENT": (0, 90),
         "NOTIFY_AUTHOR_ON_PUBLISH": (0, 1),
         "RICH_MESSAGES": (0, 1),
         "AUTOPILOT_TEXT": (0, 1),
@@ -278,6 +292,13 @@ async def set_value(key: str, raw_value: str) -> Tuple[bool, str]:
 
     if key.endswith("_URL") and not (parsed.startswith("https://") or parsed.startswith("http://")):
         return False, "Ссылка должна начинаться с https:// (или http://)"
+
+    if key == "PIN_PRICES":
+        try:
+            table = parse_pin_prices(parsed)
+        except ValueError as e:
+            return False, str(e)
+        parsed = ",".join(f"{h}:{p}" for h, p in table.items())
 
     if (key.endswith("_LABEL") or key.endswith("_TEXT")) and not parsed:
         return False, "Текст не может быть пустым"
@@ -315,6 +336,28 @@ async def set_value(key: str, raw_value: str) -> Tuple[bool, str]:
         await db.commit()
     logger.info(f"Настройка {key} изменена на {parsed!r}")
     return True, "OK"
+
+
+def parse_pin_prices(raw: str) -> Dict[int, int]:
+    """«1:15,3:39,24:125» -> {1: 15, 3: 39, 24: 125} (по возрастанию часов).
+    ValueError с понятным текстом, если формат неверный."""
+    table: Dict[int, int] = {}
+    for part in str(raw).replace(" ", "").split(","):
+        if not part:
+            continue
+        try:
+            hours_s, price_s = part.split(":")
+            hours, price = int(hours_s), int(price_s)
+        except ValueError:
+            raise ValueError("Формат: часы:звёзды через запятую, например 1:15,3:39,24:125")
+        if not (1 <= hours <= 720) or not (1 <= price <= 100_000):
+            raise ValueError("Часы — от 1 до 720, цена — от 1 до 100000 ⭐")
+        table[hours] = price
+    if not table:
+        raise ValueError("Нужен хотя бы один вариант срока")
+    if len(table) > 8:
+        raise ValueError("Не больше 8 вариантов срока")
+    return dict(sorted(table.items()))
 
 
 def get_label(key: str) -> str:

@@ -14,6 +14,7 @@ from app.validators import *
 from app.services import *
 from app.utils import h
 from app.tg_ui import react
+from app.monetization import queue_wait_text
 from app.autoban import register_violation
 from app.emoji_rules import add_person_emoji, missing_emoji_message
 
@@ -239,8 +240,11 @@ async def preview_send(cb: CallbackQuery, state: FSMContext):
     logger.info("Создан пост #%s (%s) от пользователя %s", post_id, "фото" if photo else "текст", user_id)
     if data.get("src_msg_id"):
         await react(cb.bot, cb.message.chat.id, data["src_msg_id"], "👍")
-    await _notify_submitted(cb.message, post_id)
+    vip = await is_vip(user_id)
+    await _notify_submitted(cb.message, post_id, vip=vip)
     await _route_safely(post_id, photo_checked=bool(photo))
+    if vip:
+        await _vip_priority_safely(post_id, user_id)
     await log("new_post", f"{'photo' if photo else 'text'} post #{post_id} from user {user_id}")
 
 
@@ -282,22 +286,46 @@ async def _route_safely(post_id: int, photo_checked: bool = False) -> None:
         logger.exception("Не удалось маршрутизировать пост #%s — будет восстановлен при перезапуске", post_id)
 
 
+async def _vip_priority_safely(post_id: int, user_id: int) -> None:
+    """VIP: пост сразу в приоритет (если не отклонён автопроверкой)."""
+    try:
+        post = await get_post_by_id(post_id)
+        if post and post[5] in ("moderation", "approved"):
+            from app.services import start_priority
+            await start_priority(post_id, user_id)
+    except Exception:
+        logger.exception("Не удалось поставить VIP-пост #%s в приоритет", post_id)
+
+
 # ================== ЕДИНОЕ УВЕДОМЛЕНИЕ О ПРИЁМЕ ПОСТА ==================
-async def _notify_submitted(msg: Message, post_id: int) -> None:
+async def _notify_submitted(msg: Message, post_id: int, vip: bool = False) -> None:
     """Единственное сообщение пользователю сразу после отправки поста.
     Намеренно НЕ раскрывает, будет ли пост опубликован автоматически или
     уйдёт на ручную модерацию, и не называет точное время публикации —
-    только общий размер очереди. Под сообщением — кнопка платного
-    ускорения проверки."""
+    только размер очереди и примерное ожидание. Под сообщением — кнопка
+    платного ускорения с гарантией возврата (у VIP пост уже в приоритете)."""
     position = await get_total_pending_count()
+    result_line = ("🔔 Мы сообщим о результате.\n\n" if get_setting("NOTIFY_AUTHOR_ON_PUBLISH")
+                   else "🔔 Мы сообщим, если пост будет отклонён.\n\n")
+    hours = get_setting("PRIORITY_GUARANTEE_HOURS")
+    if vip:
+        offer = f"👑 <b>У вас VIP</b> — пост уже в приоритетной проверке (до {hours} ч)."
+        markup = None
+    else:
+        price = get_setting("PRIORITY_BOOST_PRICE_STARS")
+        offer = (
+            f"⚡ <b>Ускорение — {price} ⭐</b>\n"
+            f"Модераторы проверят пост вне очереди, в течение {hours} ч. "
+            "Не успеют — звёзды вернутся автоматически."
+        )
+        markup = priority_boost_keyboard(post_id, price)
     await msg.answer(
         f"✅ <b>Пост #{post_id} отправлен на модерацию</b>\n\n"
         f"📊 Постов в очереди: <b>{position}</b>\n"
-        + ("🔔 Мы сообщим о результате.\n\n" if get_setting("NOTIFY_AUTHOR_ON_PUBLISH")
-           else "🔔 Мы сообщим, если пост будет отклонён.\n\n") +
-        "<i>Хотите быстрее? Нажмите «⚡ Ускорить проверку».</i>",
+        f"⏳ Обычное ожидание: <b>{queue_wait_text(position)}</b>\n"
+        + result_line + offer,
         parse_mode='HTML',
-        reply_markup=priority_boost_keyboard(post_id)
+        reply_markup=markup,
     )
 
 

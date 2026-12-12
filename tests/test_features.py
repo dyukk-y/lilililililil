@@ -107,15 +107,15 @@ async def test_pin_purchase_flow_and_auto_unpin(app_ready, fake):
     await feed(app_ready, H.callback_update(uid, f"pin_offer_{pid}"))
     await feed(app_ready, H.callback_update(uid, f"pin_buy_{pid}_3"))
     invoice = fake.of("SendInvoice")[-1]
-    assert invoice.payload == f"pin|{pid}|3" and invoice.prices[0].amount == 45
+    assert invoice.payload == f"pin|{pid}|3" and invoice.prices[0].amount == 39
 
-    await feed(app_ready, H.pre_checkout_update(uid, f"pin|{pid}|3", 45))
+    await feed(app_ready, H.pre_checkout_update(uid, f"pin|{pid}|3", 39))
     assert fake.of("AnswerPreCheckoutQuery")[-1].ok is True
     # Чужой пост закрепить нельзя
-    await feed(app_ready, H.pre_checkout_update(uid + 1, f"pin|{pid}|3", 45))
+    await feed(app_ready, H.pre_checkout_update(uid + 1, f"pin|{pid}|3", 39))
     assert fake.of("AnswerPreCheckoutQuery")[-1].ok is False
 
-    await feed(app_ready, H.payment_update(uid, f"pin|{pid}|3", 45))
+    await feed(app_ready, H.payment_update(uid, f"pin|{pid}|3", 39))
     assert fake.of("PinChatMessage")
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute("UPDATE post_pins SET expires_at='2000-01-01T00:00:00' WHERE post_id=?", (pid,))

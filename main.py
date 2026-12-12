@@ -11,7 +11,7 @@ from app.runtime_settings import load_settings
 from app.local_ai import preload as preload_local_ai
 from app.config import LOCAL_AI_PRELOAD
 from app.services import (
-    publish_post, recover_pending_posts, deletion_expiry_loop, moderation_expiry_loop,
+    publish_post, recover_pending_posts, deletion_expiry_loop, moderation_expiry_loop, priority_guarantee_loop,
 )
 from app.scheduler import publisher_loop, backup_loop, rebalance_loop, advertising_expiry_loop, maintenance_loop
 from app.ai_learning import learning_loop
@@ -32,6 +32,7 @@ from app.handlers import (
     post_deletion,
     author_lookup,
     priority_boost,
+    vip,
     payments,
     auto_approve_phrases,
     settings_admin,
@@ -61,6 +62,7 @@ ROUTERS = (
     post_deletion.router,
     author_lookup.router,
     priority_boost.router,
+    vip.router,
     payments.router,
     auto_approve_phrases.router,
     settings_admin.router,
@@ -148,6 +150,7 @@ async def main() -> None:
         "резервное копирование": backup_loop,
         "заявки на удаление": deletion_expiry_loop,
         "сроки модерации": moderation_expiry_loop,
+        "гарантия ускорения": priority_guarantee_loop,
         "реклама": advertising_expiry_loop,
         "обслуживание": maintenance_loop,
         "обучение ИИ": learning_loop,

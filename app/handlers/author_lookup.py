@@ -17,13 +17,14 @@ handlers/payments.py (Telegram не даёт нескольким роутера
 которую payments.py вызывает после успешной оплаты.
 """
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, Message, LabeledPrice
+from aiogram.types import CallbackQuery, Message
 from aiogram.fsm.context import FSMContext
 
+from app.monetization import send_star_invoice
 from app.runtime_settings import get as get_setting
 from app.database import (
     is_banned, get_post_by_channel_message_id, get_post_by_id,
-    get_username_by_user_id, get_star_purchase, record_star_purchase,
+    get_username_by_user_id, get_star_purchase, get_vip, record_star_purchase,
 )
 from app.keyboards import cancel_to_menu_keyboard, menu_btn, author_reveal_keyboard, author_revealed_keyboard
 from app.states import AuthorLookupState
@@ -78,12 +79,22 @@ async def present_author_lookup(msg: Message, post_id: int) -> None:
         )
 
     price = get_setting("AUTHOR_LOOKUP_PRICE_STARS")
+    vip_left = await _vip_reveals_left(msg.from_user.id)
+    hint = ("\n👑 Можно расшифровать бесплатно по VIP." if vip_left
+            else "\n👑 С VIP-статусом — бесплатные расшифровки каждый месяц.")
     await msg.answer(
         _lookup_text(author_id, author_username, revealed=False)
-        + f"\n\n💰 Расшифровка стоит {price} ⭐",
+        + f"\n\n💰 Расшифровка стоит {price} ⭐{hint}",
         parse_mode='HTML',
-        reply_markup=author_reveal_keyboard(post_id)
+        reply_markup=author_reveal_keyboard(post_id, vip_left)
     )
+
+
+async def _vip_reveals_left(user_id: int) -> int:
+    vip = await get_vip(user_id)
+    if not vip:
+        return 0
+    return max(0, get_setting("VIP_FREE_REVEALS") - vip["reveals_used"])
 
 
 @router.callback_query(F.data == "author_lookup_start")
@@ -160,14 +171,13 @@ async def reveal_author(cb: CallbackQuery):
     await cb.answer()
     price = get_setting("AUTHOR_LOOKUP_PRICE_STARS")
     payload = f"reveal|{post_id}|{cb.message.chat.id}|{cb.message.message_id}"
-    await cb.message.bot.send_invoice(
-        chat_id=cb.message.chat.id,
+    await send_star_invoice(
+        cb.message.bot, cb.message.chat.id,
         title="Информация об авторе поста",
         description=f"Расшифровка ID и юзернейма автора поста #{post_id}",
         payload=payload,
-        provider_token="",
-        currency="XTR",
-        prices=[LabeledPrice(label="Расшифровка автора", amount=price)],
+        label="Расшифровка автора",
+        amount=price,
     )
 
 

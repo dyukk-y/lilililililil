@@ -180,6 +180,41 @@ async def init_db() -> None:
         ON star_purchases(user_id, post_id) WHERE kind='author_reveal'
         """)
 
+        # Повторная отправка отклонённого поста — один раз на пост.
+        await db.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_star_purchases_resubmit_unique
+        ON star_purchases(user_id, post_id) WHERE kind='resubmit'
+        """)
+
+        # Гарантия платного ускорения: оплаченный (или VIP) пост ждёт решения
+        # до deadline; не дождался — звёзды возвращаются автоматически.
+        await db.execute("""
+        CREATE TABLE IF NOT EXISTS priority_boosts(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            post_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            charge_id TEXT,
+            amount_stars INTEGER DEFAULT 0,
+            created_at TEXT,
+            deadline TEXT,
+            last_reminder_at TEXT,
+            status TEXT DEFAULT 'pending'
+        )""")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_priority_boosts_status ON priority_boosts(status)")
+
+        # VIP-подписка за звёзды (продлевается Telegram раз в 30 дней).
+        await db.execute("""
+        CREATE TABLE IF NOT EXISTS vip_subscriptions(
+            user_id INTEGER PRIMARY KEY,
+            expires_at TEXT NOT NULL,
+            sub_charge_id TEXT,
+            is_canceled INTEGER DEFAULT 0,
+            reveals_used INTEGER DEFAULT 0,
+            started_at TEXT,
+            renewed_at TEXT,
+            payments INTEGER DEFAULT 0
+        )""")
+
         await db.execute("""
         CREATE TABLE IF NOT EXISTS settings(
             key TEXT PRIMARY KEY,
@@ -2216,3 +2251,155 @@ async def link_suggested_post(channel_message_id: int, text: str, has_photo: boo
         )
         await db.commit()
         return row[0], cur.rowcount == 1
+
+
+# ================== ГАРАНТИЯ ПЛАТНОГО УСКОРЕНИЯ ==================
+def _now_naive() -> datetime:
+    return datetime.now(TIMEZONE).replace(tzinfo=None)
+
+
+async def add_priority_boost(post_id: int, user_id: int, charge_id: Optional[str], amount: int,
+                             guarantee_hours: int) -> datetime:
+    """Ставит пост на контроль гарантии. Возвращает срок, до которого
+    модераторы должны принять решение."""
+    now = _now_naive()
+    deadline = now + timedelta(hours=guarantee_hours)
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute(
+            "INSERT INTO priority_boosts(post_id, user_id, charge_id, amount_stars, created_at, deadline, "
+            "last_reminder_at, status) VALUES(?,?,?,?,?,?,?, 'pending')",
+            (post_id, user_id, charge_id, amount, now.isoformat(), deadline.isoformat(), now.isoformat()),
+        )
+        await db.commit()
+    return deadline
+
+
+async def get_pending_priority_boosts() -> List[tuple]:
+    """(id, post_id, user_id, charge_id, amount, created_at, deadline, last_reminder_at, post_status)"""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT b.id, b.post_id, b.user_id, b.charge_id, b.amount_stars, b.created_at, b.deadline, "
+            "b.last_reminder_at, p.status FROM priority_boosts b LEFT JOIN posts p ON p.id=b.post_id "
+            "WHERE b.status='pending' ORDER BY b.id"
+        )
+        return await cur.fetchall()
+
+
+async def claim_priority_boost(boost_id: int, status: str) -> bool:
+    """Атомарно закрывает заявку (done/refunded/expired). True — если закрыл
+    именно этот вызов: защита от двойного возврата звёзд."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "UPDATE priority_boosts SET status=? WHERE id=? AND status='pending'", (status, boost_id))
+        await db.commit()
+        return cur.rowcount == 1
+
+
+async def touch_priority_reminder(boost_id: int) -> None:
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE priority_boosts SET last_reminder_at=? WHERE id=?",
+                         (_now_naive().isoformat(), boost_id))
+        await db.commit()
+
+
+async def has_pending_priority(post_id: int) -> bool:
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT 1 FROM priority_boosts WHERE post_id=? AND status='pending' LIMIT 1", (post_id,))
+        return await cur.fetchone() is not None
+
+
+# ================== VIP-ПОДПИСКА ==================
+async def get_vip(user_id: int) -> Optional[Dict[str, Any]]:
+    """Активная подписка или None."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT expires_at, sub_charge_id, is_canceled, reveals_used, started_at, payments "
+            "FROM vip_subscriptions WHERE user_id=?", (user_id,))
+        row = await cur.fetchone()
+    if not row:
+        return None
+    try:
+        expires = datetime.fromisoformat(row[0])
+    except (TypeError, ValueError):
+        return None
+    if expires <= _now_naive():
+        return None
+    return {
+        "expires_at": expires, "sub_charge_id": row[1], "is_canceled": bool(row[2]),
+        "reveals_used": int(row[3] or 0), "started_at": row[4], "payments": int(row[5] or 0),
+    }
+
+
+async def is_vip(user_id: int) -> bool:
+    return await get_vip(user_id) is not None
+
+
+async def activate_vip(user_id: int, expires_at: datetime, charge_id: str, is_first: bool) -> None:
+    """Первая оплата или продление. Каждое списание открывает новый месяц:
+    счётчик бесплатных расшифровок обнуляется."""
+    if expires_at.tzinfo is not None:
+        expires_at = expires_at.astimezone(TIMEZONE).replace(tzinfo=None)
+    now = _now_naive().isoformat()
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT sub_charge_id FROM vip_subscriptions WHERE user_id=?", (user_id,))
+        row = await cur.fetchone()
+        if row is None:
+            await db.execute(
+                "INSERT INTO vip_subscriptions(user_id, expires_at, sub_charge_id, is_canceled, reveals_used, "
+                "started_at, renewed_at, payments) VALUES(?,?,?,0,0,?,?,1)",
+                (user_id, expires_at.isoformat(), charge_id, now, now),
+            )
+        else:
+            # Идентификатор подписки — это charge первого платежа: именно его
+            # Telegram ждёт в editUserStarSubscription.
+            sub_charge = charge_id if (is_first or not row[0]) else row[0]
+            await db.execute(
+                "UPDATE vip_subscriptions SET expires_at=?, sub_charge_id=?, is_canceled=0, reveals_used=0, "
+                "renewed_at=?, payments=payments+1, started_at=CASE WHEN ? THEN ? ELSE started_at END "
+                "WHERE user_id=?",
+                (expires_at.isoformat(), sub_charge, now, 1 if is_first else 0, now, user_id),
+            )
+        await db.commit()
+
+
+async def set_vip_canceled(user_id: int, canceled: bool) -> None:
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE vip_subscriptions SET is_canceled=? WHERE user_id=?",
+                         (1 if canceled else 0, user_id))
+        await db.commit()
+
+
+async def consume_vip_reveal(user_id: int, limit: int) -> bool:
+    """Атомарно списывает одну бесплатную расшифровку, если она осталась."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "UPDATE vip_subscriptions SET reveals_used=reveals_used+1 "
+            "WHERE user_id=? AND reveals_used<? AND expires_at>?",
+            (user_id, limit, _now_naive().isoformat()),
+        )
+        await db.commit()
+        return cur.rowcount == 1
+
+
+async def return_vip_reveal(user_id: int) -> None:
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute(
+            "UPDATE vip_subscriptions SET reveals_used=MAX(reveals_used-1, 0) WHERE user_id=?", (user_id,))
+        await db.commit()
+
+
+async def count_active_vip() -> int:
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT COUNT(*) FROM vip_subscriptions WHERE expires_at>?",
+                               (_now_naive().isoformat(),))
+        return (await cur.fetchone())[0]
+
+
+async def get_post_reject_info(post_id: int):
+    """(user_id, text, photo, status, moderator_id, reject_reason, source)"""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT user_id, text, photo, status, moderator_id, reject_reason, COALESCE(source,'bot') "
+            "FROM posts WHERE id=?", (post_id,))
+        return await cur.fetchone()

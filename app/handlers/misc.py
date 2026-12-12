@@ -13,6 +13,7 @@ from app.states import *
 from app.validators import *
 from app.services import *
 from app.utils import h, main_menu_text, progress_bar, edit_text_or_caption
+from app.tg_ui import tg_time
 from datetime import datetime
 from app.runtime_settings import get as get_setting
 
@@ -115,8 +116,13 @@ async def profile(cb: CallbackQuery):
         reg = datetime.fromisoformat(reg).strftime('%d.%m.%Y')
     except (TypeError, ValueError):
         pass
+    from app.database import get_vip
+    vip = await get_vip(user_id)
+    vip_line = (f"👑 <b>VIP</b> до {tg_time(vip['expires_at'], '%d.%m.%Y')}\n" if vip
+                else "👑 VIP не оформлен — подробнее по кнопке ниже\n")
     text = (
         "👤 <b>Ваш профиль</b>\n\n"
+        f"{vip_line}"
         f"📛 @{h(cb.from_user.username or 'не установлен')}\n"
         f"🆔 <code>{user_id}</code>\n"
         f"📅 С нами с: {h(reg)}\n\n"

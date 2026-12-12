@@ -87,9 +87,8 @@ async def start(msg: Message, command: CommandObject, state: FSMContext):
         if command.args:
             await state.update_data(pending_deep_link=command.args)
         await msg.answer(
-            "👋 <b>Добро пожаловать!</b>\n\n"
-            "Остался один шаг — подпишитесь на канал ниже, "
-            "а потом нажмите «Я подписался» 👇",
+            "<b>Для начала вам нужно подписаться</b> 👇\n"
+            "После этого нажмите кнопку «✅ Я подписался».",
             parse_mode='HTML',
             reply_markup=get_subscription_keyboard(unsubscribed_required)
         )
@@ -129,9 +128,8 @@ async def check_subscription_callback(cb: CallbackQuery, state: FSMContext):
     
     if unsubscribed_required:
         await cb.message.edit_text(
-            "🙈 <b>Подписка пока не видна</b>\n\n"
-            "Подпишитесь по кнопке ниже и нажмите «Я подписался» ещё раз. "
-            "Если только что подписались — подождите пару секунд.",
+            "<b>Вы ещё не подписались 😡</b>\n"
+            "После подписки нажмите «✅ Я подписался» ещё раз.",
             parse_mode='HTML',
             reply_markup=get_subscription_keyboard(unsubscribed_required)
         )
@@ -149,7 +147,7 @@ async def check_subscription_callback(cb: CallbackQuery, state: FSMContext):
             return
 
     await cb.message.edit_text(
-        "✅ <b>Готово, спасибо за подписку!</b>\n\n" + main_menu_text(cb.from_user.first_name),
+        "✅ <b>Подписка подтверждена!</b>\n\n" + main_menu_text(cb.from_user.first_name),
         parse_mode='HTML',
         reply_markup=main_menu()
     )

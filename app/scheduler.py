@@ -20,6 +20,7 @@ from datetime import time as dt_time
 from typing import Awaitable, Callable, Optional
 
 import aiosqlite
+from html import escape as _esc
 
 from app.config import DB_NAME, TIMEZONE, BACKUP_DIR
 from app.runtime_settings import get as get_setting
@@ -339,7 +340,16 @@ async def advertising_expiry_loop() -> None:
                             # Если пост уже удалён вручную, раньше бот пытался
                             # удалить его заново каждые 20 секунд бесконечно.
                             if "message to delete not found" not in str(e).lower():
-                                logger.warning("Не удалось удалить рекламный пост #%s: %s", ad_id, e)
+                                # Повтор каждые 20 секунд, но предупреждение — не чаще
+                                # раза в 6 часов, а не бесконечный поток в лог.
+                                from app.alerts import notify_admins
+                                if await notify_admins(
+                                    f"⚠️ Не удаётся удалить рекламный пост #{ad_id} по истечении срока: "
+                                    f"<code>{_esc(str(e)[:200])}</code>\nПроверьте право бота «Удалять сообщения» "
+                                    "в канале или удалите пост вручную.",
+                                    key=f"ad_delete_{ad_id}", cooldown=6 * 3600,
+                                ):
+                                    logger.warning("Не удалось удалить рекламный пост #%s: %s", ad_id, e)
                                 continue
                             logger.info("Рекламный пост #%s уже был удалён вручную", ad_id)
                         await finish_advertising_expiry(ad_id, deleted=True)

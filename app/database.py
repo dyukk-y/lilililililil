@@ -1336,9 +1336,14 @@ async def get_published_count_for_date(date_str: str) -> int:
     """Сколько постов, запланированных на эту дату, уже опубликовано
     (используем scheduled_time, а не moderation_time, чтобы не зависеть
     от часового пояса сервера)."""
+    # Считаем по фактической дате публикации. Раньше бралась только
+    # scheduled_time: посты, опубликованные модератором вручную (у них нет
+    # scheduled_time), в дневной лимит не попадали вовсе, а досрочно
+    # опубликованные из очереди засчитывались на «чужой» будущий день.
     async with aiosqlite.connect(DB_NAME) as db:
         cur = await db.execute(
-            "SELECT COUNT(*) FROM posts WHERE status='published' AND date(scheduled_time)=?",
+            "SELECT COUNT(*) FROM posts WHERE status IN ('published','publishing') "
+            "AND date(COALESCE(published_at, publishing_started_at, scheduled_time))=?",
             (date_str,),
         )
         return (await cur.fetchone())[0]
@@ -1380,29 +1385,55 @@ async def finish_publishing(post_id: int, channel_message_id: int) -> bool:
         return cur.rowcount == 1
 
 
-async def fail_publishing(post_id: int, error: str, retry: bool = True) -> None:
-    """Возвращает публикацию в очередь с экспоненциальной паузой."""
-    status = "approved" if retry else "moderation"
+MAX_PUBLISH_ATTEMPTS = 8
+
+
+async def fail_publishing(post_id: int, error: str, retry: bool = True) -> str:
+    """Возвращает публикацию в очередь с экспоненциальной паузой.
+
+    Результат: 'retry' — повторим позже; 'gave_up' — попытки кончились, пост
+    возвращён модераторам на ручное решение; 'manual' — retry=False.
+
+    Раньше пост, который модератор опубликовал вручную (у него нет
+    scheduled_time), при ошибке Telegram становился 'approved' без времени
+    публикации и навсегда зависал: планировщик берёт только посты с
+    scheduled_time. А пост с постоянной ошибкой повторялся бесконечно."""
+    now = datetime.now(TIMEZONE).replace(tzinfo=None)
     async with aiosqlite.connect(DB_NAME) as db:
         cur = await db.execute("SELECT COALESCE(publish_attempts,0) FROM posts WHERE id=?", (post_id,))
-        row = await cur.fetchone(); attempts = int(row[0]) if row else 1
-        delay = min(3600, max(30, 30 * (2 ** max(0, attempts-1)))) if retry else 0
-        next_retry = (datetime.now(TIMEZONE).replace(tzinfo=None) + timedelta(seconds=delay)).isoformat() if retry else None
-        await db.execute(
-            "UPDATE posts SET status=?, last_publish_error=?, publishing_started_at=NULL, publish_next_retry_at=? WHERE id=? AND status='publishing'",
-            (status, (error or "")[:1000], next_retry, post_id),
-        )
+        row = await cur.fetchone()
+        attempts = int(row[0]) if row else 1
+        if retry and attempts < MAX_PUBLISH_ATTEMPTS:
+            delay = min(3600, max(30, 30 * (2 ** max(0, attempts - 1))))
+            await db.execute(
+                "UPDATE posts SET status='approved', last_publish_error=?, publishing_started_at=NULL, "
+                "publish_next_retry_at=?, scheduled_time=COALESCE(scheduled_time, ?) "
+                "WHERE id=? AND status='publishing'",
+                ((error or "")[:1000], (now + timedelta(seconds=delay)).isoformat(), now.isoformat(), post_id),
+            )
+            result = "retry"
+        else:
+            deadline = now + timedelta(hours=get_setting("MODERATION_TIMEOUT_HOURS"))
+            await db.execute(
+                "UPDATE posts SET status='moderation', last_publish_error=?, publishing_started_at=NULL, "
+                "publish_next_retry_at=NULL, auto_status='pending_manual_review', review_deadline=? "
+                "WHERE id=? AND status='publishing'",
+                ((error or "")[:1000], deadline.isoformat(), post_id),
+            )
+            result = "gave_up" if retry else "manual"
         await db.commit()
+    return result
 
 
-async def get_stuck_publishing_posts() -> List[int]:
+async def get_stuck_publishing_posts(older_than_minutes: int = 5) -> List[tuple]:
+    """(id, channel_message_id) постов, зависших в статусе 'publishing'."""
     async with aiosqlite.connect(DB_NAME) as db:
         cur = await db.execute(
-            "SELECT id FROM posts WHERE status='publishing' "
+            "SELECT id, channel_message_id FROM posts WHERE status='publishing' "
             "AND (publishing_started_at IS NULL OR publishing_started_at <= ?)",
-            ((datetime.now(TIMEZONE).replace(tzinfo=None) - timedelta(minutes=5)).isoformat(),),
+            ((datetime.now(TIMEZONE).replace(tzinfo=None) - timedelta(minutes=older_than_minutes)).isoformat(),),
         )
-        return [r[0] for r in await cur.fetchall()]
+        return [(r[0], r[1]) for r in await cur.fetchall()]
 
 
 async def try_finalize_post(post_id: int, moderator_id: int, status: str,
@@ -1834,13 +1865,21 @@ async def claim_advertising_delivery(broadcast_id: int, user_id: int) -> bool:
 
 
 async def retry_advertising_delivery(broadcast_id: int, user_id: int, error: Optional[str] = None) -> None:
-    """Возвращает доставку в pending после временной ошибки Telegram."""
+    """Возвращает доставку в pending после временной ошибки Telegram.
+    После AD_DELIVERY_MAX_ATTEMPTS попыток доставка считается неудачной —
+    раньше один «вечно временный» получатель заставлял рассылку
+    перезапускаться каждые 20 секунд бесконечно."""
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute(
-            "UPDATE advertising_broadcast_deliveries SET status='pending', last_error=? WHERE broadcast_id=? AND user_id=?",
-            ((error or '')[:1000], broadcast_id, user_id),
+            "UPDATE advertising_broadcast_deliveries SET "
+            "status=CASE WHEN COALESCE(attempts,0)>=? THEN 'failed' ELSE 'pending' END, last_error=? "
+            "WHERE broadcast_id=? AND user_id=?",
+            (AD_DELIVERY_MAX_ATTEMPTS, (error or '')[:1000], broadcast_id, user_id),
         )
         await db.commit()
+
+
+AD_DELIVERY_MAX_ATTEMPTS = 5
 
 
 async def finish_advertising_delivery(broadcast_id: int, user_id: int, success: bool, error: Optional[str] = None) -> None:
@@ -1908,7 +1947,8 @@ async def get_expired_manual_review_posts() -> List[int]:
     now_local = datetime.now(TIMEZONE).replace(tzinfo=None).isoformat()
     async with aiosqlite.connect(DB_NAME) as db:
         cur = await db.execute(
-            "SELECT id FROM posts WHERE status='moderation' AND auto_status='pending_manual_review' "
+            "SELECT id FROM posts WHERE status='moderation' "
+            "AND auto_status IN ('pending_manual_review','shadow_manual') "
             "AND review_deadline IS NOT NULL AND review_deadline<=?",
             (now_local,),
         )

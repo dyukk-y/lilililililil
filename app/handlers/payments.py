@@ -21,7 +21,10 @@ from app.handlers.unlock import complete_unlock
 from app.handlers.donation import complete_donation
 from app.handlers.post_pin import complete_pin, validate_pin_order
 from app.handlers.unlock import SCOPE_LABELS, get_ban_status
-from app.database import get_post_by_id, get_star_purchase
+from datetime import datetime, timedelta
+
+from app.config import TIMEZONE
+from app.database import get_post_by_id, get_star_purchase, get_vip, has_pending_priority
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +62,9 @@ async def _validate_payload(payload: str, payer_id: int) -> str | None:
             return "Это не ваш пост."
         if post[5] not in ("moderation", "approved"):
             return "Пост уже обработан — ускорять больше нечего."
+        # Два счёта, открытых до оплаты, раньше позволяли заплатить дважды.
+        if await has_pending_priority(post_id):
+            return "Пост уже в приоритете — второй раз платить не нужно."
         return None
 
     if kind == "unlock" and len(parts) == 2:
@@ -83,6 +89,12 @@ async def _validate_payload(payload: str, payer_id: int) -> str | None:
         # проверяем только, что счёт выставлен этому пользователю.
         if int(parts[1]) != payer_id:
             return "Счёт выставлен другому пользователю."
+        # Старая ссылка на оплату не должна оформлять вторую подписку поверх
+        # действующей. Продление происходит в момент окончания срока, поэтому
+        # его эта проверка не задевает.
+        vip = await get_vip(payer_id)
+        if vip and (vip["expires_at"] - datetime.now(TIMEZONE).replace(tzinfo=None)) > timedelta(days=1):
+            return "VIP уже активен — повторно оформлять не нужно."
         return None
 
     if kind == "donation" and len(parts) == 3:

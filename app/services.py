@@ -280,8 +280,10 @@ async def publish_post(post_id: int, moderator_id: int = 0) -> Tuple[bool, str]:
         else:
             sent = await bot.send_message(chat_id=chat_id, text=escape(text or ""), parse_mode="HTML")
     except Exception as e:
-        await fail_publishing(post_id, str(e), retry=True)
+        outcome = await fail_publishing(post_id, str(e), retry=True)
         logger.exception("Ошибка публикации поста #%s", post_id)
+        if outcome == "gave_up":
+            await _alert_publish_gave_up(post_id, str(e))
         return False, "telegram_publish_failed"
 
     # Сообщение уже в канале. Дальше ни в коем случае нельзя возвращать пост
@@ -312,6 +314,34 @@ async def publish_post(post_id: int, moderator_id: int = 0) -> Tuple[bool, str]:
     return True, "published"
 
 
+async def _alert_publish_gave_up(post_id: int, error: str) -> None:
+    from app.alerts import notify_admins
+    await notify_admins(
+        f"⚠️ Пост #{post_id} не удалось опубликовать после нескольких попыток.\n"
+        f"Ошибка: <code>{h(error[:300])}</code>\n"
+        "Пост возвращён на ручную модерацию — опубликуйте или отклоните его вручную.",
+        key=f"publish_gave_up_{post_id}", cooldown=86400,
+    )
+
+
+async def recover_stuck_publishing(older_than_minutes: int = 15) -> int:
+    """Посты, зависшие в 'publishing' (процесс прервался между отправкой в
+    канал и записью результата). Если номер сообщения в канале известен —
+    пост уже вышел, просто фиксируем это; иначе возвращаем в очередь.
+    Раньше это делалось только при перезапуске бота."""
+    fixed = 0
+    for post_id, channel_message_id in await get_stuck_publishing_posts(older_than_minutes):
+        try:
+            if channel_message_id:
+                await finish_publishing(post_id, channel_message_id)
+            else:
+                await fail_publishing(post_id, "stuck_in_publishing", retry=True)
+            fixed += 1
+        except Exception:
+            logger.exception("Не удалось восстановить зависшую публикацию #%s", post_id)
+    return fixed
+
+
 async def _publish_suggested(post_id: int, dm_chat_id: int, dm_message_id: int,
                              moderator_id: int) -> Tuple[bool, str]:
     """Одобряет предложенный пост — публикует его сам Telegram."""
@@ -333,7 +363,8 @@ async def _publish_suggested(post_id: int, dm_chat_id: int, dm_message_id: int,
         )
         return False, "telegram_publish_failed"
     except Exception as e:
-        await fail_publishing(post_id, str(e), retry=True)
+        if await fail_publishing(post_id, str(e), retry=True) == "gave_up":
+            await _alert_publish_gave_up(post_id, str(e))
         logger.exception("Ошибка одобрения предложенного поста #%s", post_id)
         return False, "telegram_publish_failed"
 
@@ -725,12 +756,7 @@ async def recover_pending_posts() -> None:
         except Exception:
             logger.exception("Не удалось освободить зависший claim первого комментария #%s", post_id)
 
-    stuck_publishing = await get_stuck_publishing_posts()
-    for post_id in stuck_publishing:
-        try:
-            await fail_publishing(post_id, "stuck_after_restart", retry=True)
-        except Exception:
-            logger.exception("Не удалось восстановить публикацию #%s", post_id)
+    await recover_stuck_publishing(older_than_minutes=0)
 
     stuck = await get_stuck_manual_review_posts()
     for post_id in stuck:
@@ -794,6 +820,10 @@ async def moderation_expiry_loop() -> None:
                     logger.exception(f"Ошибка обработки просроченного поста #{post_id}")
         except Exception:
             logger.exception("Ошибка в цикле проверки просроченной модерации")
+        try:
+            await recover_stuck_publishing(older_than_minutes=15)
+        except Exception:
+            logger.exception("Ошибка восстановления зависших публикаций")
         await asyncio.sleep(60)
 
 

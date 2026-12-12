@@ -113,6 +113,10 @@ class SQLiteStorage(BaseStorage):
             entry = (row[0], data)
         else:
             entry = (None, {})
+        # Кэш не должен расти бесконечно: раньше в нём оседала запись для
+        # каждого пользователя, который хоть раз писал боту.
+        if len(self._cache) > 20_000:
+            self._cache.clear()
         self._cache[k] = entry
         return entry
 

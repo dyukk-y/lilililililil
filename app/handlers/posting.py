@@ -200,8 +200,27 @@ async def preview_cancel(cb: CallbackQuery, state: FSMContext):
     await cb.message.answer("🗑 Черновик удалён.", reply_markup=main_menu())
 
 
+# Пользователи, чей пост прямо сейчас отправляется. aiogram обрабатывает
+# апдейты параллельно: при быстром двойном нажатии оба обработчика успевали
+# прочитать состояние «confirm» до того, как первый его очистит, и
+# создавались два одинаковых поста. Проверка и добавление в set идут без
+# await между ними, поэтому в asyncio они атомарны.
+_sending_now: set[int] = set()
+
+
 @router.callback_query(F.data == "post_send")
 async def preview_send(cb: CallbackQuery, state: FSMContext):
+    uid = cb.from_user.id
+    if uid in _sending_now:
+        return await cb.answer("⏳ Пост уже отправляется…")
+    _sending_now.add(uid)
+    try:
+        await _preview_send(cb, state)
+    finally:
+        _sending_now.discard(uid)
+
+
+async def _preview_send(cb: CallbackQuery, state: FSMContext):
     if await state.get_state() != PostState.confirm.state:
         return await cb.answer("⚠️ Этот пост уже отправлен или устарел.", show_alert=True)
     data = await state.get_data()

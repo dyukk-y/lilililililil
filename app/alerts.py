@@ -57,7 +57,8 @@ def install() -> None:
         root.addHandler(handler)
 
 
-async def notify_admins(text: str, key: Optional[str] = None, cooldown: float = 1800) -> bool:
+async def notify_admins(text: str, key: Optional[str] = None, cooldown: float = 1800,
+                        reply_markup=None) -> bool:
     """Сообщение администрации. key — защита от повторов (не чаще cooldown).
     Никогда не выбрасывает исключений."""
     now = time.monotonic()
@@ -74,18 +75,19 @@ async def notify_admins(text: str, key: Optional[str] = None, cooldown: float = 
         if chat_id:
             topic = get_setting("ADMINS_TOPIC_ID") or None
             try:
-                await bot.send_message(chat_id, text, parse_mode="HTML", message_thread_id=topic)
+                await bot.send_message(chat_id, text, parse_mode="HTML", message_thread_id=topic,
+                                       reply_markup=reply_markup)
                 return True
             except Exception:
                 try:
-                    await bot.send_message(chat_id, text, parse_mode="HTML")
+                    await bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=reply_markup)
                     return True
                 except Exception:
                     pass
         sent = False
         for admin_id in list(ADMINS):
             try:
-                await bot.send_message(admin_id, text, parse_mode="HTML")
+                await bot.send_message(admin_id, text, parse_mode="HTML", reply_markup=reply_markup)
                 sent = True
             except Exception:
                 pass

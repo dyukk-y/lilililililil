@@ -456,7 +456,7 @@ async def _ensure_schema_migrations(db: aiosqlite.Connection) -> None:
         await db.execute("ALTER TABLE advertising_posts ADD COLUMN ad_type TEXT DEFAULT 'post'")
         logger.info("Миграция: добавлена колонка advertising_posts.ad_type")
     ads_cols = await _columns("advertising_posts")
-    for col, ddl in (("subscription_type", "TEXT"), ("subscription_id", "TEXT"), ("subscription_username", "TEXT"), ("subscription_name", "TEXT"), ("subscription_url", "TEXT"), ("subscription_hours", "INTEGER DEFAULT 0"), ("broadcast_count", "INTEGER DEFAULT 0"), ("publish_at", "TEXT"), ("combo_key", "TEXT")):
+    for col, ddl in (("subscription_type", "TEXT"), ("subscription_id", "TEXT"), ("subscription_username", "TEXT"), ("subscription_name", "TEXT"), ("subscription_url", "TEXT"), ("subscription_hours", "INTEGER DEFAULT 0"), ("broadcast_count", "INTEGER DEFAULT 0"), ("publish_at", "TEXT"), ("combo_key", "TEXT"), ("buttons", "TEXT")):
         if col not in ads_cols:
             await db.execute(f"ALTER TABLE advertising_posts ADD COLUMN {col} {ddl}")
             logger.info("Миграция: добавлена колонка advertising_posts.%s", col)
@@ -1744,11 +1744,38 @@ async def finish_advertising_expiry(ad_id: int, deleted: bool = False) -> None:
     async with aiosqlite.connect(DB_NAME) as db:
         if deleted:
             await db.execute("UPDATE advertising_posts SET status='expired' WHERE id=?", (ad_id,))
+            # Пост удалён (по сроку или досрочно) — его обязательная подписка
+            # и оставшиеся рассылки тоже заканчиваются. Раньше после досрочного
+            # удаления подписка продолжала требоваться от пользователей.
+            await db.execute("UPDATE advertising_subscriptions SET status='expired' "
+                             "WHERE ad_id=? AND status='active'", (ad_id,))
+            await db.execute("UPDATE advertising_broadcasts SET status='cancelled' "
+                             "WHERE ad_id=? AND status='scheduled'", (ad_id,))
         else:
             await db.execute(
                 "UPDATE advertising_posts SET pin_duration_hours=0, pin_expires_at=NULL WHERE id=?",
                 (ad_id,),
             )
+        await db.commit()
+
+
+async def set_advertising_buttons(ad_id: int, buttons_json: Optional[str]) -> None:
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE advertising_posts SET buttons=? WHERE id=?", (buttons_json, ad_id))
+        await db.commit()
+
+
+async def shift_advertising_broadcasts(ad_id: int, delta: timedelta) -> None:
+    """Сдвигает ещё не отправленные рассылки (реклама вышла позже плана)."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT id, scheduled_at FROM advertising_broadcasts WHERE ad_id=? AND status='scheduled'", (ad_id,))
+        for bid, at in await cur.fetchall():
+            try:
+                new_at = (datetime.fromisoformat(at) + delta).isoformat()
+            except (TypeError, ValueError):
+                continue
+            await db.execute("UPDATE advertising_broadcasts SET scheduled_at=? WHERE id=?", (new_at, bid))
         await db.commit()
 
 
@@ -2042,7 +2069,7 @@ AD_FIELDS = (
     "id, admin_id, ad_type, combo_key, status, duration_hours, pin_duration_hours, "
     "channel_message_id, publish_at, published_at, expires_at, pin_expires_at, "
     "subscription_name, subscription_hours, source_chat_id, source_message_id, "
-    "preview_chat_id, preview_message_id"
+    "preview_chat_id, preview_message_id, buttons"
 )
 
 
@@ -2123,6 +2150,13 @@ async def extend_advertising_post(ad_id: int, hours: int) -> Optional[str]:
         )
         await db.commit()
         return new_expires
+
+
+async def has_active_ad_subscription(ad_id: int) -> bool:
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT 1 FROM advertising_subscriptions WHERE ad_id=? AND status='active' LIMIT 1", (ad_id,))
+        return await cur.fetchone() is not None
 
 
 async def count_pending_ad_broadcasts(ad_id: int) -> int:

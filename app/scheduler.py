@@ -237,6 +237,46 @@ async def backup_loop() -> None:
             logger.exception("Ошибка при резервном копировании БД")
         await asyncio.sleep(get_setting("BACKUP_INTERVAL_MINUTES") * 60)
 
+async def _process_ad_expiry(ad_id: int, channel_message_id: int, expires_at, pin_expires_at, now) -> None:
+    """Срок рекламы или её закрепа истёк."""
+    from app.advertising_service import remove_ad, unpin_ad_message
+    from app.database import finish_advertising_expiry
+    expires = datetime.fromisoformat(expires_at) if expires_at else None
+    pin_expires = datetime.fromisoformat(pin_expires_at) if pin_expires_at else None
+
+    if expires and now >= expires:
+        ok, error = await remove_ad(ad_id)
+        if ok:
+            logger.info("Рекламный пост #%s удалён по истечении срока", ad_id)
+            return
+        # Повтор каждые 20 секунд, предупреждение — не чаще раза в 6 часов.
+        from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+        from app.alerts import notify_admins
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔄 Попробовать снова", callback_data=f"ad_delete_yes:{ad_id}")],
+            [InlineKeyboardButton(text="✅ Я удалил вручную", callback_data=f"ad_mark_deleted:{ad_id}")],
+        ])
+        if await notify_admins(
+            f"⚠️ <b>Не удаётся удалить рекламный пост #{ad_id}</b> по истечении срока.\n"
+            f"<code>{_esc((error or '')[:200])}</code>\n\n"
+            "Дайте боту в канале право «Удаление сообщений» или удалите пост вручную "
+            "и нажмите «Я удалил вручную».",
+            key=f"ad_delete_{ad_id}", cooldown=6 * 3600, reply_markup=kb,
+        ):
+            logger.warning("Не удалось удалить рекламный пост #%s: %s", ad_id, error)
+    elif pin_expires and now >= pin_expires:
+        if await unpin_ad_message(channel_message_id):
+            await finish_advertising_expiry(ad_id, deleted=False)
+            logger.info("С рекламного поста #%s снят закреп по истечении срока", ad_id)
+        else:
+            from app.alerts import notify_admins
+            await notify_admins(
+                f"⚠️ Не удаётся снять закреп с рекламы #{ad_id}. Дайте боту право "
+                "«Закрепление сообщений» в канале или снимите закреп вручную.",
+                key=f"ad_unpin_{ad_id}", cooldown=6 * 3600,
+            )
+
+
 async def advertising_expiry_loop() -> None:
     """Единый фоновой обработчик рекламных постов, временных подписок и рассылок.
 
@@ -245,7 +285,7 @@ async def advertising_expiry_loop() -> None:
     """
     from app.loader import bot
     from app.database import (
-        get_due_advertising_posts, finish_advertising_expiry,
+        get_due_advertising_posts,
         expire_advertising_subscriptions, get_due_advertising_broadcasts,
         claim_advertising_broadcast, finish_advertising_broadcast,
         claim_advertising_delivery, finish_advertising_delivery,
@@ -272,6 +312,9 @@ async def advertising_expiry_loop() -> None:
                     continue
                 transient_error = None
                 try:
+                    from app.advertising_service import buttons_markup
+                    from app.database import get_ad
+                    markup = buttons_markup(((await get_ad(ad_id)) or {}).get("buttons"))
                     user_ids = await get_all_users()
                     for user_id in user_ids:
                         if not await claim_advertising_delivery(bid, user_id):
@@ -284,6 +327,7 @@ async def advertising_expiry_loop() -> None:
                                 chat_id=user_id,
                                 from_chat_id=get_setting("MAIN_CHANNEL_ID"),
                                 message_id=channel_message_id,
+                                reply_markup=markup,  # copy_message кнопки не переносит
                             )
                             await finish_advertising_delivery(bid, user_id, True)
                         except Exception as e:
@@ -326,41 +370,7 @@ async def advertising_expiry_loop() -> None:
                 if not channel_message_id:
                     continue
                 try:
-                    expires = datetime.fromisoformat(expires_at) if expires_at else None
-                    pin_expires = datetime.fromisoformat(pin_expires_at) if pin_expires_at else None
-
-                    if expires and now >= expires:
-                        try:
-                            await bot.unpin_chat_message(get_setting("MAIN_CHANNEL_ID"), channel_message_id)
-                        except Exception:
-                            pass
-                        try:
-                            await bot.delete_message(get_setting("MAIN_CHANNEL_ID"), channel_message_id)
-                        except Exception as e:
-                            # Если пост уже удалён вручную, раньше бот пытался
-                            # удалить его заново каждые 20 секунд бесконечно.
-                            if "message to delete not found" not in str(e).lower():
-                                # Повтор каждые 20 секунд, но предупреждение — не чаще
-                                # раза в 6 часов, а не бесконечный поток в лог.
-                                from app.alerts import notify_admins
-                                if await notify_admins(
-                                    f"⚠️ Не удаётся удалить рекламный пост #{ad_id} по истечении срока: "
-                                    f"<code>{_esc(str(e)[:200])}</code>\nПроверьте право бота «Удалять сообщения» "
-                                    "в канале или удалите пост вручную.",
-                                    key=f"ad_delete_{ad_id}", cooldown=6 * 3600,
-                                ):
-                                    logger.warning("Не удалось удалить рекламный пост #%s: %s", ad_id, e)
-                                continue
-                            logger.info("Рекламный пост #%s уже был удалён вручную", ad_id)
-                        await finish_advertising_expiry(ad_id, deleted=True)
-                        logger.info("Рекламный пост #%s удалён по истечении срока", ad_id)
-                    elif pin_expires and now >= pin_expires:
-                        try:
-                            await bot.unpin_chat_message(get_setting("MAIN_CHANNEL_ID"), channel_message_id)
-                        except Exception:
-                            pass
-                        await finish_advertising_expiry(ad_id, deleted=False)
-                        logger.info("С рекламного поста #%s снят закреп по истечении срока", ad_id)
+                    await _process_ad_expiry(ad_id, channel_message_id, expires_at, pin_expires_at, now)
                 except Exception:
                     logger.exception("Ошибка обработки срока рекламного поста #%s", ad_id)
         except Exception:

@@ -54,6 +54,7 @@ class AdvertisingState(StatesGroup):
     wait_broadcast_time = State()
     wait_confirm = State()
     wait_publish_time = State()  # дата отложенной публикации
+    wait_buttons = State()  # кнопки под постом
 
 
 class DonationState(StatesGroup):

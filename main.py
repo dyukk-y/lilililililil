@@ -117,6 +117,23 @@ async def _ai_startup_report() -> None:
         await alerts.notify_admins(report, key="ai_startup", cooldown=600)
 
 
+async def _channel_rights_report() -> None:
+    """Без прав на удаление/закреп реклама не снимется по сроку — предупреждаем сразу."""
+    from app import alerts
+    from app.advertising_service import check_channel_rights
+    try:
+        missing = await check_channel_rights()
+    except Exception:
+        logger.exception("Ошибка проверки прав бота в канале")
+        return
+    if missing:
+        await alerts.notify_admins(
+            "⚠️ <b>Боту не хватает прав в канале:</b> " + ", ".join(missing) + ".\n"
+            "Без них посты и реклама не будут удаляться и открепляться по сроку. "
+            "Канал → Администраторы → бот → включите эти права.",
+            key="channel_rights", cooldown=6 * 3600)
+
+
 async def main() -> None:
     logger.info("Запуск бота...")
     from app.config import ADMINS
@@ -188,6 +205,7 @@ async def main() -> None:
     logger.info("Бот запущен и готов к работе")
     await alerts.notify_admins("✅ Бот запущен и работает.", key="startup", cooldown=600)
     asyncio.create_task(_ai_startup_report(), name="ai_startup_report")
+    asyncio.create_task(_channel_rights_report(), name="channel_rights_report")
     if restored_from:
         await alerts.notify_admins(
             f"♻️ База была пустой — восстановлена автоматически из {restored_from}.", key="db_restored")

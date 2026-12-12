@@ -30,7 +30,12 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
-from app.advertising_service import COMBOS, hours_label as _hours_label, pin_label as _pin_label, publish_ad
+import json
+
+from app.advertising_service import (
+    BUTTONS_HELP, COMBOS, buttons_count, buttons_markup, hours_label as _hours_label, parse_buttons,
+    pin_label as _pin_label, publish_ad, remove_ad, unpin_ad_message,
+)
 from app.auth import is_admin
 from app.config import TIMEZONE
 from app.database import (
@@ -43,10 +48,12 @@ from app.database import (
     extend_advertising_post,
     finish_advertising_expiry,
     get_ad,
+    has_active_ad_subscription,
     list_ads,
     log,
     reopen_advertising_post,
     schedule_advertising_post,
+    set_advertising_buttons,
     set_advertising_combo_key,
     set_advertising_control,
     set_advertising_error,
@@ -147,10 +154,14 @@ def _check_times(times: list[dict], publish_at: datetime, duration_hours: int) -
 # ------------------------------------------------------------------
 # Клавиатуры (относятся только к рекламе)
 # ------------------------------------------------------------------
-def _confirm_kb(ad_id: int, ad_type: str) -> InlineKeyboardMarkup:
+def _confirm_kb(ad_id: int, ad_type: str, has_buttons: bool = False) -> InlineKeyboardMarkup:
+    buttons_row = [btn("🔘 Изменить кнопки" if has_buttons else "🔘 Добавить кнопки", f"ad_buttons:{ad_id}")]
+    if has_buttons:
+        buttons_row.append(btn("🧹 Убрать", f"ad_buttons_clear:{ad_id}"))
     return InlineKeyboardMarkup(inline_keyboard=[
         [btn("🚀 Опубликовать сейчас", f"ad_confirm:{ad_id}", style=SUCCESS)],
         [btn("🕐 Запланировать", f"ad_schedule:{ad_id}", style=PRIMARY)],
+        buttons_row,
         [btn("↩️ Назад", f"ad_confirm_back:{ad_id}:{ad_type}"), btn("✏️ Заменить пост", f"ad_replace:{ad_id}")],
         [btn("❌ Отмена", f"ad_cancel:{ad_id}", style=DANGER)],
     ])
@@ -186,8 +197,8 @@ def _ad_card_kb(ad: dict, link: str | None) -> InlineKeyboardMarkup:
         if link:
             rows.append([btn("🔗 Открыть в канале", url=link)])
         rows.append([btn("⏱ +24 ч", f"ad_extend:{ad_id}:24"), btn("⏱ +7 дней", f"ad_extend:{ad_id}:168")])
-        if ad["pin_expires_at"]:
-            rows.append([btn("📍 Снять закреп", f"ad_unpin_now:{ad_id}")])
+        rows.append([btn("🔘 Кнопки", f"ad_buttons:{ad_id}")]
+                    + ([btn("📍 Снять закреп", f"ad_unpin_now:{ad_id}")] if ad["pin_expires_at"] else []))
         rows.append([btn("🗑 Удалить сейчас", f"ad_delete_now:{ad_id}", style=DANGER)])
     elif ad["status"] in ("scheduled", "error"):
         label = "🔄 Повторить публикацию" if ad["status"] == "error" else "🚀 Опубликовать сейчас"
@@ -275,6 +286,8 @@ async def _ad_card_text(ad: dict) -> str:
         lines.append(f"📌 Закреп: {_pin_label(int(ad['pin_duration_hours']))}")
     if ad["subscription_name"]:
         lines.append(f"🔐 Обязательная подписка: {h(ad['subscription_name'])} на {ad['subscription_hours']} ч.")
+    if buttons_count(ad.get("buttons")):
+        lines.append(f"🔘 Кнопок под постом: {buttons_count(ad.get('buttons'))}")
     pending = await count_pending_ad_broadcasts(ad["id"])
     if pending:
         lines.append(f"📨 Рассылок впереди: {pending}")
@@ -348,27 +361,67 @@ async def ad_publish_scheduled(cb: CallbackQuery):
 
 @router.callback_query(F.data.startswith("ad_delete_now:"))
 async def delete_ad_now(cb: CallbackQuery):
+    """Шаг 1 — подтверждение: удаление необратимо, а кнопка рядом с другими."""
     if not _is_admin(cb):
         return await cb.answer("🚫 Нет доступа.", show_alert=True)
     ad_id = int(cb.data.split(":")[1])
     ad = await get_ad(ad_id)
-    if not ad or ad["status"] != "published" or not ad["channel_message_id"]:
-        return await cb.answer("⚠️ Рекламный пост уже удалён.", show_alert=True)
-    channel_id = get_setting("MAIN_CHANNEL_ID")
-    try:
-        try:
-            await bot.unpin_chat_message(channel_id, message_id=ad["channel_message_id"])
-        except Exception:
-            pass
-        await bot.delete_message(channel_id, ad["channel_message_id"])
-    except Exception as e:
-        if "message to delete not found" not in str(e).lower():
-            logger.warning("Не удалось досрочно удалить рекламу #%s: %s", ad_id, e)
-            return await cb.answer("Не удалось удалить пост.", show_alert=True)
-    await finish_advertising_expiry(ad_id, deleted=True)
+    if not ad or ad["status"] != "published":
+        await cb.answer("⚠️ Рекламный пост уже удалён.", show_alert=True)
+        return await _show_hub(cb.message)
+    await cb.answer()
+    extra = []
+    if await has_active_ad_subscription(ad_id):
+        extra.append("обязательная подписка закончится")
+    if await count_pending_ad_broadcasts(ad_id):
+        extra.append("оставшиеся рассылки отменятся")
+    await show_screen(
+        cb.message,
+        f"🗑 <b>Удалить рекламу #{ad_id} из канала?</b>\n\n"
+        "Пост исчезнет из канала"
+        + (", " + ", ".join(extra) if extra else "") + ". Отменить это нельзя.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [btn("🗑 Да, удалить", f"ad_delete_yes:{ad_id}", style=DANGER)],
+            [btn("↩️ Нет, назад", f"ad_card:{ad_id}")],
+        ]),
+    )
+
+
+@router.callback_query(F.data.startswith("ad_delete_yes:"))
+async def delete_ad_confirmed(cb: CallbackQuery):
+    if not _is_admin(cb):
+        return await cb.answer("🚫 Нет доступа.", show_alert=True)
+    ad_id = int(cb.data.split(":")[1])
+    ad = await get_ad(ad_id)
+    if not ad or ad["status"] != "published":
+        await cb.answer("Реклама уже удалена.", show_alert=True)
+        return await _show_hub(cb.message)
+    ok, error = await remove_ad(ad_id)
+    if not ok:
+        logger.warning("Не удалось удалить рекламу #%s: %s", ad_id, error)
+        return await cb.answer(
+            "Telegram не дал удалить пост. Проверьте, что у бота есть право «Удаление сообщений» "
+            "в канале, или удалите пост вручную и нажмите «Я удалил вручную».", show_alert=True)
     await log("advertising_delete", f"admin {cb.from_user.id}: ad #{ad_id}")
     await cb.answer("🗑 Удалено")
     await _show_hub(cb.message)
+
+
+@router.callback_query(F.data.startswith("ad_mark_deleted:"))
+async def ad_mark_deleted(cb: CallbackQuery):
+    """Пост удалили руками в канале — закрываем рекламу в боте."""
+    if not _is_admin(cb):
+        return await cb.answer("🚫 Нет доступа.", show_alert=True)
+    ad_id = int(cb.data.split(":")[1])
+    ad = await get_ad(ad_id)
+    if ad and ad["status"] == "published":
+        await finish_advertising_expiry(ad_id, deleted=True)
+        await log("advertising_delete", f"admin {cb.from_user.id}: ad #{ad_id} (вручную)")
+    await cb.answer("✅ Реклама закрыта")
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
 
 
 @router.callback_query(F.data.startswith("ad_unpin_now:"))
@@ -379,10 +432,9 @@ async def unpin_ad_now(cb: CallbackQuery):
     ad = await get_ad(ad_id)
     if not ad or not ad["channel_message_id"]:
         return await cb.answer("⚠️ Рекламный пост не найден.", show_alert=True)
-    try:
-        await bot.unpin_chat_message(get_setting("MAIN_CHANNEL_ID"), message_id=ad["channel_message_id"])
-    except Exception:
-        return await cb.answer("Не удалось снять закреп.", show_alert=True)
+    if not await unpin_ad_message(ad["channel_message_id"]):
+        return await cb.answer("Не удалось снять закреп. Проверьте право бота «Закрепление сообщений».",
+                               show_alert=True)
     # Раньше срок закрепа оставался в БД, и бот потом снимал его повторно.
     await finish_advertising_expiry(ad_id, deleted=False)
     await cb.answer("📍 Закреп снят")
@@ -396,7 +448,8 @@ def _master_text() -> str:
     return (
         "📢 <b>Новая реклама</b>\n\n"
         "📝 <b>Пост</b> — срок публикации и закрепа выбираются отдельно.\n"
-        "🎁 <b>Комбо</b> — готовый пакет с дополнительными услугами."
+        "🎁 <b>Комбо</b> — готовый пакет с дополнительными услугами.\n\n"
+        "<i>Кнопки-ссылки под постом можно добавить на последнем шаге.</i>"
     )
 
 
@@ -498,6 +551,7 @@ async def abort_advertising(cb: CallbackQuery, state: FSMContext):
 @router.message(Command("cancel"), AdvertisingState.wait_broadcast_time)
 @router.message(Command("cancel"), AdvertisingState.wait_confirm)
 @router.message(Command("cancel"), AdvertisingState.wait_publish_time)
+@router.message(Command("cancel"), AdvertisingState.wait_buttons)
 async def advertising_cancel_command(msg: Message, state: FSMContext):
     if not _is_admin(msg):
         return
@@ -817,6 +871,8 @@ async def _confirmation_text(ad: dict, data: dict) -> str:
         lines.append(f"🔐 Подписка: <b>{escape(str(sub.get('name') or 'ресурс'))}</b> на {hours} ч.")
     for i, t in enumerate(_normalize_times(data.get("broadcast_times")), 1):
         lines.append(f"📨 Рассылка {i}: {_describe(t)}")
+    n_buttons = buttons_count(ad.get("buttons"))
+    lines.append(f"🔘 Кнопки: <b>{n_buttons}</b>" if n_buttons else "🔘 Кнопки: <b>нет</b>")
     lines.append("\nПост выше выйдет без изменений. Опубликовать сейчас или запланировать?")
     return "\n".join(lines)
 
@@ -825,7 +881,7 @@ async def _show_confirmation(target: Message, state: FSMContext, ad_id: int, edi
     ad = await get_ad(ad_id)
     data = await state.get_data()
     text = await _confirmation_text(ad, data)
-    kb = _confirm_kb(ad_id, ad["ad_type"] or "post")
+    kb = _confirm_kb(ad_id, ad["ad_type"] or "post", bool(buttons_count(ad.get("buttons"))))
     if edit:
         await target.edit_text(text, parse_mode="HTML", reply_markup=kb)
     else:
@@ -842,6 +898,92 @@ async def show_confirm_again(cb: CallbackQuery, state: FSMContext):
     await state.set_state(AdvertisingState.wait_confirm)
     await cb.answer()
     await _show_confirmation(cb.message, state, ad_id, edit=True)
+
+
+# ------------------------------------------------------------------
+# Кнопки под рекламным постом (в черновике и у уже опубликованной рекламы)
+# ------------------------------------------------------------------
+async def _refresh_preview(ad_id: int, chat_id: int) -> None:
+    """Предпросмотр заново — с актуальными кнопками (их видно сразу)."""
+    ad = await get_ad(ad_id)
+    if ad["preview_chat_id"] and ad["preview_message_id"]:
+        try:
+            await bot.delete_message(ad["preview_chat_id"], ad["preview_message_id"])
+        except Exception:
+            pass
+    preview = await bot.copy_message(chat_id=chat_id, from_chat_id=ad["source_chat_id"],
+                                     message_id=ad["source_message_id"],
+                                     reply_markup=buttons_markup(ad.get("buttons")))
+    await set_advertising_preview(ad_id, chat_id, preview.message_id)
+
+
+async def _apply_buttons(target: Message, state: FSMContext, ad_id: int, buttons_json: str | None,
+                         user_id: int) -> None:
+    ad = await get_ad(ad_id)
+    if not ad:
+        return await target.answer("⚠️ Реклама не найдена.")
+    if ad["status"] == "published":
+        try:
+            await bot.edit_message_reply_markup(chat_id=get_setting("MAIN_CHANNEL_ID"),
+                                                message_id=ad["channel_message_id"],
+                                                reply_markup=buttons_markup(buttons_json))
+        except Exception as e:
+            if "not modified" not in str(e).lower():
+                logger.warning("Реклама #%s: не удалось обновить кнопки: %s", ad_id, e)
+                return await target.answer("⚠️ Telegram не дал изменить кнопки у поста в канале.")
+        await set_advertising_buttons(ad_id, buttons_json)
+        await state.clear()
+        await log("advertising_buttons", f"admin {user_id}: ad #{ad_id} (опубликована)")
+        from app.services import channel_post_link
+        ad = await get_ad(ad_id)
+        link = await channel_post_link(ad["channel_message_id"])
+        return await target.answer("✅ Кнопки в канале обновлены.\n\n" + await _ad_card_text(ad),
+                                   parse_mode="HTML", reply_markup=_ad_card_kb(ad, link))
+    if ad["status"] != "draft" or ad["admin_id"] != user_id:
+        return await target.answer("⚠️ Черновик уже недоступен.")
+    await set_advertising_buttons(ad_id, buttons_json)
+    await _refresh_preview(ad_id, target.chat.id)
+    await state.set_state(AdvertisingState.wait_confirm)
+    await _show_confirmation(target, state, ad_id)
+
+
+@router.callback_query(F.data.startswith("ad_buttons:"))
+async def ad_buttons_start(cb: CallbackQuery, state: FSMContext):
+    if not _is_admin(cb):
+        return await cb.answer("🚫 Нет доступа.", show_alert=True)
+    ad_id = int(cb.data.split(":")[1])
+    ad = await get_ad(ad_id)
+    if not ad or ad["status"] not in ("draft", "published"):
+        return await cb.answer("⚠️ Реклама уже недоступна.", show_alert=True)
+    await state.update_data(ad_id=ad_id, buttons_return=ad["status"])
+    await state.set_state(AdvertisingState.wait_buttons)
+    back = f"ad_card:{ad_id}" if ad["status"] == "published" else f"ad_show_confirm:{ad_id}"
+    rows = [[btn("↩️ Назад", back)]]
+    if buttons_count(ad.get("buttons")):
+        rows.insert(0, [btn("🧹 Убрать все кнопки", f"ad_buttons_clear:{ad_id}", style=DANGER)])
+    await cb.answer()
+    await show_screen(cb.message, BUTTONS_HELP, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+@router.message(AdvertisingState.wait_buttons)
+async def ad_buttons_receive(msg: Message, state: FSMContext):
+    if not _is_admin(msg):
+        return
+    rows, error = parse_buttons(msg.text or "")
+    if error:
+        return await msg.answer(f"❌ {h(error)}\n\nПример: <code>Каталог - https://site.ru</code>",
+                                parse_mode="HTML")
+    data = await state.get_data()
+    await _apply_buttons(msg, state, int(data["ad_id"]), json.dumps(rows, ensure_ascii=False), msg.from_user.id)
+
+
+@router.callback_query(F.data.startswith("ad_buttons_clear:"))
+async def ad_buttons_clear(cb: CallbackQuery, state: FSMContext):
+    if not _is_admin(cb):
+        return await cb.answer("🚫 Нет доступа.", show_alert=True)
+    ad_id = int(cb.data.split(":")[1])
+    await cb.answer("Кнопки убраны")
+    await _apply_buttons(cb.message, state, ad_id, None, cb.from_user.id)
 
 
 @router.callback_query(F.data.startswith("ad_confirm_back:"))

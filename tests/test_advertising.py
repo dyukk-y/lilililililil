@@ -62,6 +62,9 @@ async def test_post_ad_publish_now_and_manage(app_ready, fake):
     await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_unpin_now:{ad_id}"))
     assert (await get_ad(ad_id))["pin_expires_at"] is None
     await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_delete_now:{ad_id}"))
+    assert (await get_ad(ad_id))["status"] == "published"  # сначала подтверждение
+    assert "Удалить рекламу" in fake.of("EditMessageText")[-1].text
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_delete_yes:{ad_id}"))
     assert (await get_ad(ad_id))["status"] == "expired"
 
 
@@ -146,3 +149,149 @@ async def test_broadcast_outside_paid_period_is_rejected(app_ready, fake):
     late = datetime.now(TIMEZONE) + timedelta(days=10)
     await feed(app_ready, H.message_update(ADMIN_ID, late.strftime("%d.%m.%Y %H:%M")))
     assert "оплаченный срок" in fake.of("SendMessage")[-1].text
+
+
+# ---------- Исправления и кнопки (версия 27) ----------
+async def _published_ad(dp, fake, *, buttons_text=None, pin=24):
+    ad_id = await _start_post_draft(dp, fake)
+    await feed(dp, H.callback_update(ADMIN_ID, f"ad_duration:{ad_id}:48"))
+    await feed(dp, H.callback_update(ADMIN_ID, f"ad_pin:{ad_id}:{pin}"))
+    if buttons_text:
+        await feed(dp, H.callback_update(ADMIN_ID, f"ad_buttons:{ad_id}"))
+        await feed(dp, H.message_update(ADMIN_ID, buttons_text))
+    await feed(dp, H.callback_update(ADMIN_ID, f"ad_confirm:{ad_id}"))
+    return ad_id
+
+
+async def test_pin_expiry_unpins_the_right_message(app_ready, fake):
+    """Раньше номер сообщения уходил в business_connection_id, и закреп не снимался."""
+    from app.database import get_ad
+    from app.scheduler import _process_ad_expiry
+    ad_id = await _published_ad(app_ready, fake)
+    ad = await get_ad(ad_id)
+    await _process_ad_expiry(ad_id, ad["channel_message_id"], ad["expires_at"],
+                             (datetime.now(TIMEZONE) - timedelta(minutes=1)).isoformat(), datetime.now(TIMEZONE))
+    unpin = fake.of("UnpinChatMessage")[-1]
+    assert unpin.message_id == ad["channel_message_id"] and unpin.business_connection_id is None
+    assert (await get_ad(ad_id))["pin_expires_at"] is None
+
+
+async def test_buttons_in_draft_preview_and_channel(app_ready, fake):
+    from app.database import get_ad
+    ad_id = await _start_post_draft(app_ready, fake)
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_duration:{ad_id}:24"))
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_pin:{ad_id}:0"))
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_buttons:{ad_id}"))
+    await feed(app_ready, H.message_update(ADMIN_ID, "Каталог - https://shop.ru | Написать - @coffee_admin\nМеню https://menu.ru"))
+    preview = fake.of("CopyMessage")[-1]
+    urls = [b.url for row in preview.reply_markup.inline_keyboard for b in row]
+    assert urls == ["https://shop.ru", "https://t.me/coffee_admin", "https://menu.ru"]
+    summary = fake.of("SendMessage")[-1]
+    assert "Кнопки: <b>3</b>" in summary.text
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_confirm:{ad_id}"))
+    to_channel = [c for c in fake.of("CopyMessage") if int(c.chat_id) == CHANNEL][-1]
+    assert [b.url for row in to_channel.reply_markup.inline_keyboard for b in row][0] == "https://shop.ru"
+    assert (await get_ad(ad_id))["status"] == "published"
+
+
+async def test_bad_buttons_explained(app_ready, fake):
+    ad_id = await _start_post_draft(app_ready, fake)
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_duration:{ad_id}:24"))
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_pin:{ad_id}:0"))
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_buttons:{ad_id}"))
+    await feed(app_ready, H.message_update(ADMIN_ID, "просто текст без ссылки"))
+    assert "Текст - ссылка" in fake.of("SendMessage")[-1].text
+
+
+async def test_edit_buttons_of_published_ad(app_ready, fake):
+    from app.database import get_ad
+    ad_id = await _published_ad(app_ready, fake)
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_buttons:{ad_id}"))
+    await feed(app_ready, H.message_update(ADMIN_ID, "Заказать - https://order.ru"))
+    edit = fake.of("EditMessageReplyMarkup")[-1]
+    assert edit.message_id == (await get_ad(ad_id))["channel_message_id"]
+    assert edit.reply_markup.inline_keyboard[0][0].url == "https://order.ru"
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_buttons_clear:{ad_id}"))
+    assert fake.of("EditMessageReplyMarkup")[-1].reply_markup is None
+    assert (await get_ad(ad_id))["buttons"] is None
+
+
+async def test_early_delete_ends_subscription_and_broadcasts(app_ready, fake):
+    from app.database import add_advertising_broadcast, add_advertising_subscription, get_ad
+    ad_id = await _published_ad(app_ready, fake)
+    now = datetime.now(TIMEZONE)
+    await add_advertising_subscription(ad_id, {"type": "channel", "id": "-100777", "username": "@x", "name": "X",
+                                               "url": "https://t.me/x"}, now, now + timedelta(hours=24))
+    await add_advertising_broadcast(ad_id, 1, now + timedelta(hours=5))
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_delete_now:{ad_id}"))
+    assert "подписка закончится" in fake.of("EditMessageText")[-1].text
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_delete_yes:{ad_id}"))
+    assert (await get_ad(ad_id))["status"] == "expired"
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT status FROM advertising_subscriptions WHERE ad_id=?", (ad_id,))
+        assert (await cur.fetchone())[0] == "expired"
+        cur = await db.execute("SELECT status FROM advertising_broadcasts WHERE ad_id=?", (ad_id,))
+        assert (await cur.fetchone())[0] == "cancelled"
+
+
+async def test_expiry_delete_failure_alerts_with_buttons(app_ready, fake):
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import DeleteMessage
+    from app.database import get_ad
+    from app.scheduler import _process_ad_expiry
+    ad_id = await _published_ad(app_ready, fake)
+    ad = await get_ad(ad_id)
+    fake.fail_methods["DeleteMessage"] = TelegramBadRequest(
+        method=DeleteMessage(chat_id=CHANNEL, message_id=1), message="Bad Request: message can't be deleted")
+    try:
+        past = (datetime.now(TIMEZONE) - timedelta(minutes=1)).isoformat()
+        await _process_ad_expiry(ad_id, ad["channel_message_id"], past, None, datetime.now(TIMEZONE))
+    finally:
+        fake.fail_methods.pop("DeleteMessage")
+    assert (await get_ad(ad_id))["status"] == "published"  # не помечаем удалённой
+    alert = [c for c in fake.of("SendMessage") if "Не удаётся удалить рекламный пост" in (c.text or "")][-1]
+    data = [b.callback_data for row in alert.reply_markup.inline_keyboard for b in row]
+    assert f"ad_mark_deleted:{ad_id}" in data
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_mark_deleted:{ad_id}"))
+    assert (await get_ad(ad_id))["status"] == "expired"
+
+
+async def test_late_publication_shifts_broadcasts(app_ready, fake):
+    from app.advertising_service import publish_ad
+    from app.database import add_advertising_broadcast, schedule_advertising_post
+    ad_id = await _start_post_draft(app_ready, fake)
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_duration:{ad_id}:48"))
+    await feed(app_ready, H.callback_update(ADMIN_ID, f"ad_pin:{ad_id}:0"))
+    planned = datetime.now(TIMEZONE) - timedelta(hours=2)  # должна была выйти 2 ч назад
+    await add_advertising_broadcast(ad_id, 1, planned + timedelta(hours=3))
+    assert await schedule_advertising_post(ad_id, planned)
+    assert (await publish_ad(ad_id)).ok
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute("SELECT scheduled_at FROM advertising_broadcasts WHERE ad_id=?", (ad_id,))
+        at = datetime.fromisoformat((await cur.fetchone())[0])
+    assert at > datetime.now(TIMEZONE) + timedelta(hours=2, minutes=50)
+
+
+async def test_parse_buttons_formats():
+    from app.advertising_service import parse_buttons
+    rows, err = parse_buttons("A - https://a.ru | B — t.me/b\nC https://c.ru")
+    assert err is None and [[b["url"] for b in r] for r in rows] == [["https://a.ru", "https://t.me/b"], ["https://c.ru"]]
+    assert parse_buttons("A - not a link")[1]
+    assert parse_buttons("A - https://a | B - https://b | C - https://c | D - https://d")[1]
+
+
+async def test_channel_rights_check(app_ready, fake, monkeypatch):
+    from aiogram.types import ChatMemberAdministrator, User
+    from app import advertising_service
+
+    async def fake_member(chat_id, user_id):
+        return ChatMemberAdministrator(
+            user=User(id=user_id, is_bot=True, first_name="B"), can_be_edited=False, is_anonymous=False,
+            can_manage_chat=True, can_delete_messages=False, can_manage_video_chats=False,
+            can_restrict_members=False, can_promote_members=False, can_change_info=False,
+            can_invite_users=True, can_post_stories=False, can_edit_stories=False, can_delete_stories=False,
+            can_post_messages=True, can_edit_messages=True, can_pin_messages=False)
+
+    monkeypatch.setattr(advertising_service.bot, "get_chat_member", fake_member)
+    missing = await advertising_service.check_channel_rights()
+    assert missing == ["удаление сообщений", "закрепление сообщений"]

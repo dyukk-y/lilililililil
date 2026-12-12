@@ -54,10 +54,10 @@ async def validate_chat_for_moderation_or_admin(callback: CallbackQuery) -> bool
 
 def validate_post_text(text: str, has_photo: bool = False) -> tuple[bool, str]:
     if not text or text.strip() == "":
-        return False, "❌ Текст поста не может быть пустым."
+        return False, "✍️ Пришлите текст поста."
 
     if len(text.strip()) < 5:
-        return False, "❌ Текст поста слишком короткий"
+        return False, "✏️ Слишком коротко — расскажите чуть подробнее."
 
     # Раньше максимум был жёстко зашит (100), и настройка MAX_POST_LENGTH из
     # админ-панели ни на что не влияла. Для поста с фото дополнительно
@@ -67,14 +67,14 @@ def validate_post_text(text: str, has_photo: bool = False) -> tuple[bool, str]:
     if has_photo:
         max_length = min(max_length, 1024)
     if len(text) > max_length:
-        return False, f"❌ Текст поста слишком длинный (максимум {max_length} символов)."
+        return False, f"✂️ Слишком длинно: максимум {max_length} символов, сейчас {len(text)}. Сократите, пожалуйста."
 
     # Минимум 3 слова — одиночное слово/междометие постом считаться не может.
     # Считаем словами только токены, содержащие буквы — обязательный эмодзи
     # 🧑/👩 не должен засчитываться как "слово".
     word_count = len([w for w in text.split() if any(ch.isalpha() for ch in w)])
     if word_count < 3:
-        return False, "❌ Пост должен содержать минимум 3 слова."
+        return False, "✏️ Чуть подробнее, пожалуйста: нужно хотя бы 3 слова."
 
     if not starts_with_person_emoji(text):
         return False, missing_emoji_message()

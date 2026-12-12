@@ -15,7 +15,7 @@ from app.services import *
 from aiogram.filters import StateFilter
 from app.utils import h, main_menu_text, edit_text_or_caption
 from app.tg_ui import react
-from app.monetization import queue_wait_text
+from app.monetization import plural, queue_wait_text
 from app.autoban import register_violation
 from app.emoji_rules import add_person_emoji, find_person_emoji, missing_emoji_message, starts_with_person_emoji
 
@@ -33,7 +33,8 @@ async def _limit_reached(user_id: int) -> bool:
 
 
 def _limit_text() -> str:
-    return f"🔒 Лимит: {_daily_limit()} постов в день."
+    n = _daily_limit()
+    return f"⏳ Лимит: {n} {plural(n, 'пост', 'поста', 'постов')} в день. Возвращайтесь завтра 🙂"
 
 # ================== ПРЕДЛОЖИТЬ ПОСТ ==================
 # Весь сценарий — одно состояние: пользователь просто присылает текст или
@@ -41,9 +42,11 @@ def _limit_text() -> str:
 # фото», а без эмодзи 🧑/👩 бот отвечал длинной ошибкой. Теперь бот сам
 # переносит эмодзи в начало, а если его нет — спрашивает «О ком пост?».
 POST_PROMPT = (
-    "✍️ <b>Пришлите текст поста</b> — можно с фото.\n\n"
-    "Перед отправкой я покажу, как он будет выглядеть. "
-    "Проверка — до 24 часов."
+    "✍️ <b>Новый пост</b>\n\n"
+    "Пришлите текст поста — можно сразу с фото 📷\n\n"
+    "<blockquote>💡 Например:\n"
+    "<i>🧑 Парень в синей куртке, видела тебя утром на остановке у школы. Отзовись!</i></blockquote>\n\n"
+    "🔒 Анонимно\n👀 Перед отправкой покажу, как будет выглядеть\n⏳ Проверка — до 24 часов"
 )
 
 
@@ -87,12 +90,12 @@ async def get_post_content(msg: Message, state: FSMContext):
         text = msg.caption
         if not text:
             await state.set_state(PostState.wait_text_after_photo)
-            return await msg.answer("📷 Фото получил. Теперь пришлите текст к нему.",
-                                    reply_markup=cancel_post_keyboard())
+            return await msg.answer("📷 <b>Фото на месте!</b>\nТеперь напишите текст к нему 👇",
+                                    parse_mode='HTML', reply_markup=cancel_post_keyboard())
         return await handle_draft(msg, state, text)
 
     if not msg.text:
-        return await msg.answer("❗ Пришлите текст поста (можно вместе с фото).",
+        return await msg.answer("✍️ Пришлите текст поста — стикеры и голосовые не подойдут.",
                                 reply_markup=cancel_post_keyboard())
     await handle_draft(msg, state, msg.text)
 
@@ -134,7 +137,7 @@ async def preview_new_text(msg: Message, state: FSMContext):
         await state.update_data(photo=msg.photo[-1].file_id)
     text = msg.text or msg.caption or (data.get("draft_text") if msg.photo else None)
     if not text:
-        return await msg.answer("✏️ Пришлите исправленный текст или нажмите «✅ Отправить» выше.")
+        return await msg.answer("✏️ Пришлите исправленный текст или нажмите «✅ Отправить» выше 👆")
     await handle_draft(msg, state, text)
 
 
@@ -146,7 +149,7 @@ async def preview_edit(cb: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     await cb.answer(
         "✏️ Просто пришлите исправленный текст сообщением"
-        + (" — фото останется. Новое фото тоже можно." if data.get("photo") else "."),
+        + (" — фото останется. Можно прислать и новое фото." if data.get("photo") else " — можно добавить фото."),
         show_alert=True,
     )
 
@@ -154,12 +157,12 @@ async def preview_edit(cb: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "post_cancel")
 async def preview_cancel(cb: CallbackQuery, state: FSMContext):
     await state.clear()
-    await cb.answer("Черновик удалён")
+    await cb.answer("🗑 Удалено")
     try:
         await cb.message.edit_reply_markup(reply_markup=None)
     except Exception:
         pass
-    await cb.message.answer("🗑 Черновик удалён.\n\n" + main_menu_text(cb.from_user.first_name),
+    await cb.message.answer("🗑 Черновик удалён — ничего не отправлено.\n\n" + main_menu_text(cb.from_user.first_name),
                             parse_mode='HTML', reply_markup=main_menu())
 
 
@@ -203,7 +206,7 @@ async def _preview_send(cb: CallbackQuery, state: FSMContext):
         return await cb.message.answer(_limit_text(), reply_markup=menu_btn())
 
     if photo:
-        checking_msg = await cb.message.answer("🔎 Проверяю фото...")
+        checking_msg = await cb.message.answer("🔎 Секунду, проверяю фото…")
         try:
             is_explicit, nsfw_class, nsfw_score = await screen_photo(photo)
         finally:
@@ -214,7 +217,7 @@ async def _preview_send(cb: CallbackQuery, state: FSMContext):
         if is_explicit:
             await log("auto_reject_nsfw_photo", f"user {user_id}: class={nsfw_class} score={nsfw_score:.2f}")
             return await cb.message.answer(
-                "❌ <b>Публикация отклонена</b>\n\nНа фото обнаружен запрещённый контент.",
+                "🚫 <b>Это фото не опубликуем</b>\n\nНа нём запрещённый контент.",
                 parse_mode='HTML', reply_markup=menu_btn(),
             )
 
@@ -260,25 +263,25 @@ async def _notify_submitted(msg: Message, post_id: int, vip: bool = False) -> No
     только размер очереди и примерное ожидание. Под сообщением — кнопка
     платного ускорения с гарантией возврата (у VIP пост уже в приоритете)."""
     position = await get_total_pending_count()
-    result_line = ("🔔 Мы сообщим о результате.\n\n" if get_setting("NOTIFY_AUTHOR_ON_PUBLISH")
-                   else "🔔 Мы сообщим, если пост будет отклонён.\n\n")
+    result_line = ("🔔 Напишу, как только пост выйдет." if get_setting("NOTIFY_AUTHOR_ON_PUBLISH")
+                   else "🔔 Напишу, если с постом что-то не так.")
     hours = get_setting("PRIORITY_GUARANTEE_HOURS")
     if vip:
-        offer = f"👑 <b>У вас VIP</b> — пост уже в приоритетной проверке (до {hours} ч)."
+        offer = f"👑 <b>У вас VIP</b> — пост уже проверяют вне очереди (до {hours} ч)."
         markup = None
     else:
         price = get_setting("PRIORITY_BOOST_PRICE_STARS")
         offer = (
-            f"⚡ <b>Ускорение — {price} ⭐</b>\n"
-            f"Модераторы проверят пост вне очереди, в течение {hours} ч. "
-            "Не успеют — звёзды вернутся автоматически."
+            f"⚡ <b>Хотите быстрее?</b>\n"
+            f"Проверим вне очереди за {hours} ч — {price} ⭐\n"
+            "<i>Не успеем — звёзды вернутся автоматически.</i>"
         )
         markup = priority_boost_keyboard(post_id, price)
     await msg.answer(
-        f"✅ <b>Пост #{post_id} отправлен на модерацию</b>\n\n"
-        f"📊 Постов в очереди: <b>{position}</b>\n"
-        f"⏳ Обычное ожидание: <b>{queue_wait_text(position)}</b>\n"
-        + result_line + offer,
+        f"🎉 <b>Готово! Пост #{post_id} отправлен на модерацию</b>\n\n"
+        f"<blockquote>📊 В очереди: <b>{position}</b>\n"
+        f"⏳ Обычное ожидание: <b>{queue_wait_text(position)}</b></blockquote>\n"
+        f"{result_line}\n\n{offer}",
         parse_mode='HTML',
         reply_markup=markup,
     )
@@ -316,8 +319,8 @@ async def _passes_auto_checks(msg: Message, state: FSMContext, text: str, has_ph
     is_blacklisted, keyword = await is_in_publication_blacklist(text)
     if is_blacklisted:
         await msg.answer(
-            f"❌ <b>Публикация отклонена</b>\n\n"
-            f"Текст содержит запрещённое слово/фразу (маты, оскорбления или спам): "
+            f"🚫 <b>Такое не опубликуем</b>\n\n"
+            f"В тексте есть запрещённое слово (мат, оскорбление или спам): "
             f"<code>{h(keyword.strip())}</code>",
             parse_mode='HTML',
             reply_markup=menu_btn()
@@ -335,7 +338,8 @@ async def _passes_auto_checks(msg: Message, state: FSMContext, text: str, has_ph
             await state.update_data(emoji_draft=text, emoji_has_photo=has_photo,
                                     emoji_src_msg_id=msg.message_id)
             await msg.answer(
-                "👤 <b>О ком пост?</b>\nНажмите кнопку — я сам поставлю 🧑 или 👩 в начало.",
+                "👤 <b>Последний штрих — о ком пост?</b>\n"
+                "Нажмите кнопку, нужный значок я поставлю сам.",
                 parse_mode='HTML', reply_markup=add_emoji_keyboard())
             return None
         await msg.answer(
@@ -352,9 +356,8 @@ async def _passes_auto_checks(msg: Message, state: FSMContext, text: str, has_ph
         is_gibberish, gibberish_reason = detect_gibberish(text)
         if is_gibberish:
             await msg.answer(
-                "❌ <b>Публикация отклонена</b>\n\n"
-                "Текст не похож на осмысленное сообщение. Опишите словами, "
-                "что вы хотите рассказать.",
+                "🤔 <b>Не получается разобрать текст</b>\n\n"
+                "Опишите словами, что хотите рассказать, и пришлите ещё раз.",
                 parse_mode='HTML',
                 reply_markup=cancel_post_keyboard()
             )
@@ -365,9 +368,9 @@ async def _passes_auto_checks(msg: Message, state: FSMContext, text: str, has_ph
     duplicate_count = await count_similar_posts(text)
     if duplicate_count >= get_setting("DUPLICATE_REPEAT_LIMIT"):
         await msg.answer(
-            "❌ <b>Публикация отклонена</b>\n\n"
-            "Такой (или очень похожий) текст уже присылали слишком много раз. "
-            "Пришлите, пожалуйста, что-то новое.",
+            "🔁 <b>Такой пост уже был</b>\n\n"
+            "Этот (или очень похожий) текст присылали слишком много раз. "
+            "Напишите что-нибудь новое 🙂",
             parse_mode='HTML',
             reply_markup=menu_btn()
         )
@@ -392,9 +395,9 @@ async def add_emoji(cb: CallbackQuery, state: FSMContext):
     text = add_person_emoji(draft, gender)
     has_photo = bool(data.get("emoji_has_photo")) and bool(data.get("photo"))
     await state.update_data(emoji_draft=None)
-    await cb.answer("Эмодзи добавлен")
+    await cb.answer()
     try:
-        await cb.message.edit_reply_markup(reply_markup=None)
+        await cb.message.edit_text("✅ Пост " + ("о парне 🧑" if gender == "m" else "о девушке 👩"))
     except Exception:
         pass
     text = await _passes_auto_checks(cb.message, state, text, has_photo=has_photo, user_id=cb.from_user.id)

@@ -76,8 +76,9 @@ async def fallback_message(msg: Message, state: FSMContext):
         await posting.start_post_draft(state)
         return await posting.get_post_content(msg, state)
     await msg.answer(
-        "🤔 Не совсем понял. Чтобы предложить пост — просто пришлите его текст "
-        "сюда (можно с фото).",
+        "🤔 Не совсем понял.\n\n"
+        "✍️ Чтобы предложить пост — просто пришлите его текст сюда "
+        "(можно с фото). Слишком короткие сообщения я не считаю постом.",
         reply_markup=main_menu(),
     )
 

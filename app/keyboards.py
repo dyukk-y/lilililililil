@@ -426,7 +426,7 @@ def priority_boost_keyboard(post_id: int, price: int | None = None) -> InlineKey
     label = f"⚡ Ускорить за {price} ⭐" if price else "⚡ Ускорить проверку"
     return InlineKeyboardMarkup(inline_keyboard=[
         [btn(label, f"priority_boost_{post_id}", style=PRIMARY)],
-        [btn("👑 VIP: все посты в приоритете", "vip")],
+        [btn("👑 Всегда без очереди", "vip")],
     ])
 
 
@@ -546,7 +546,7 @@ def pin_hours_keyboard(post_id: int, prices: Dict[int, int]) -> InlineKeyboardMa
 
 def post_preview_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [btn("✅ Отправить на модерацию", "post_send", style=SUCCESS)],
+        [btn("✅ Отправить", "post_send", style=SUCCESS)],
         [btn("✏️ Изменить", "post_edit"),
          btn("🗑 Удалить", "post_cancel", style=DANGER)],
     ])

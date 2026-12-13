@@ -383,7 +383,59 @@ LOG_RETENTION_DAYS = int(os.getenv("LOG_RETENTION_DAYS", "90") or 90)
 # Максимальный суммарный объём бэкапов (МБ). Диск на тарифе — 5 ГБ, а
 # 48 копий большой базы могут занять его целиком.
 BACKUP_MAX_TOTAL_MB = int(os.getenv("BACKUP_MAX_TOTAL_MB", "1024") or 1024)
-NUDENET_IDLE_UNLOAD_SECONDS = int(os.getenv("NUDENET_IDLE_UNLOAD_SECONDS", "600") or 600)
+# Выгрузка NudeNet по простою выключена (0): после выгрузки модель могла не
+# загрузиться обратно, и все фото уходили людям. Включать (секунды) — только
+# если памяти совсем не хватает.
+NUDENET_IDLE_UNLOAD_SECONDS = int(os.getenv("NUDENET_IDLE_UNLOAD_SECONDS", "0") or 0)
+# Как часто проверять, что NudeNet жив (секунды).
+NUDENET_HEALTH_SECONDS = int(os.getenv("NUDENET_HEALTH_SECONDS", "600") or 600)
+
+
+class _NudeNetHealth:
+    """Прогрев при запуске, проверка раз в NUDENET_HEALTH_SECONDS,
+    перезагрузка при сбое, перепроверка ждавших фото после восстановления."""
+
+    def __init__(self) -> None:
+        self.last_check = None   # loop.time() последней проверки
+        self.down_since = None   # loop.time() начала сбоя
+        self.alerted = False
+
+    async def tick(self, now: float) -> None:
+        if self.last_check is not None and now - self.last_check < (
+                NUDENET_HEALTH_SECONDS if self.down_since is None else 60):
+            return
+        self.last_check = now
+        from app import moderation_photo as mp
+        ok = await asyncio.to_thread(mp.self_test)
+        if ok:
+            if self.down_since is not None:
+                logger.info("NudeNet снова работает")
+                if self.alerted:
+                    from app.alerts import notify_admins
+                    await notify_admins("✅ <b>Проверка фото снова работает</b> (NudeNet).",
+                                        key="nudenet_up", cooldown=0)
+            self.down_since, self.alerted = None, False
+            from app.services import recheck_photo_waiting_posts
+            n = await recheck_photo_waiting_posts()
+            if n:
+                logger.info("Перепроверено фото-постов после восстановления NudeNet: %s", n)
+            return
+        if self.down_since is None:
+            self.down_since = now
+        logger.warning("NudeNet не работает: %s", mp.last_error())
+        if not self.alerted and now - self.down_since >= 600:
+            self.alerted = True
+            from app.alerts import notify_admins
+            await notify_admins(
+                "📷 <b>Проверка фото (NudeNet) не работает 10+ минут.</b>\n"
+                f"Ошибка: <code>{(mp.last_error() or 'нет памяти/модели')[:150]}</code>\n"
+                "Бот сам пытается перезапустить её каждую минуту; фото пока проверяет "
+                "ИИ по фото, если он подключён, иначе — модераторы. Модели нужно ~300 МБ RAM.",
+                key="nudenet_down", cooldown=6 * 3600,
+            )
+
+
+_nudenet_health = _NudeNetHealth()
 
 
 def _enforce_backup_size_limit() -> int:
@@ -407,7 +459,7 @@ def _enforce_backup_size_limit() -> int:
 
 async def maintenance_loop() -> None:
     """Обслуживание для небольшого тарифа (1 ГБ RAM / 5 ГБ диска):
-    - выгрузка NudeNet из памяти после простоя;
+    - прогрев и проверка NudeNet (перезагрузка при сбое);
     - раз в сутки — чистка старых логов и ограничение объёма бэкапов."""
     from app.config import LOW_MEMORY_MODE
     from app.database import prune_logs
@@ -416,8 +468,12 @@ async def maintenance_loop() -> None:
     last_daily = 0.0
     while True:
         try:
-            if LOW_MEMORY_MODE:
+            if LOW_MEMORY_MODE and NUDENET_IDLE_UNLOAD_SECONDS > 0:
                 await asyncio.to_thread(release_if_idle, NUDENET_IDLE_UNLOAD_SECONDS)
+            try:
+                await _nudenet_health.tick(asyncio.get_running_loop().time())
+            except Exception:
+                logger.exception("Ошибка проверки NudeNet")
             from app.handlers.post_pin import unpin_expired
             await unpin_expired()
             from app.autoban import release_expired_bans

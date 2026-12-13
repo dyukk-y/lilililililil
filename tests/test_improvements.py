@@ -150,3 +150,59 @@ async def test_profile_shows_progress(app_ready, fake):
     await app_ready.feed_update(bot, H.message_update(uid, "/start"))
     await app_ready.feed_update(bot, H.callback_update(uid, "profile"))
     assert "▱" in fake.of("EditMessageText")[-1].text
+
+
+def test_nudenet_failed_load_retries_instead_of_permanent_off(monkeypatch):
+    """Один сбой загрузки NudeNet не выключает проверку фото до перезапуска."""
+    import sys
+    import types
+    from app import moderation_photo as mp
+    monkeypatch.setattr(mp, "_detector", None)
+    monkeypatch.setattr(mp, "_retry_at", 0.0)
+    monkeypatch.setattr(mp, "_fail_streak", 0)
+
+    class Broken:
+        def __init__(self):
+            raise MemoryError("no ram")
+
+    class Works:
+        def detect(self, data):
+            return [{"class": "FACE_FEMALE", "score": 0.9}]
+
+    fake_mod = types.SimpleNamespace(NudeDetector=Broken)
+    monkeypatch.setitem(sys.modules, "nudenet", fake_mod)
+    assert mp._get_detector() is None
+    assert mp._retry_at > 0 and "MemoryError" in mp.last_error()
+    assert mp._get_detector() is None  # пауза перед повтором
+    fake_mod.NudeDetector = Works
+    monkeypatch.setattr(mp, "_retry_at", 0.0)  # пауза прошла
+    assert mp._get_detector() is not None
+    assert mp.last_error() is None
+
+
+def test_nudenet_detect_error_reloads_model(monkeypatch):
+    import sys
+    import types
+    from app import moderation_photo as mp
+    calls = {"n": 0}
+
+    class Flaky:
+        def detect(self, data):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("onnx session broken")
+            return []
+
+    monkeypatch.setitem(sys.modules, "nudenet", types.SimpleNamespace(NudeDetector=Flaky))
+    monkeypatch.setattr(mp, "_detector", Flaky())
+    monkeypatch.setattr(mp, "_retry_at", 0.0)
+    assert mp._detect_sync(b"x") == []
+    assert calls["n"] == 2
+
+
+async def test_nudenet_unavailable_means_not_checked(monkeypatch):
+    from app import moderation_photo as mp
+    monkeypatch.setattr(mp, "_detector", None)
+    monkeypatch.setattr(mp, "_retry_at", 10**12)
+    checked, explicit, _, _ = await mp.check_photo_nsfw_ex(b"x")
+    assert checked is False and explicit is False

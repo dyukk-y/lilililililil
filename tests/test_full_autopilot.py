@@ -171,3 +171,60 @@ async def test_photo_with_short_caption_is_valid():
     assert validate_post_text("👩 кто это?", has_photo=True)[0]
     assert validate_post_text("🧑 расскажите", has_photo=True)[0]
     assert not validate_post_text("👩 кто это?")[0]  # без фото нужно больше слов
+
+
+async def test_photo_waiting_for_nudenet_is_rechecked_after_recovery(app_ready, fake, full, monkeypatch):
+    """Фото ушло людям, потому что NudeNet не работал; когда он снова работает,
+    пост проверяется сам и публикуется, старая карточка модераторов убирается."""
+    from app import services
+    from app.services import route_new_post, recheck_photo_waiting_posts
+
+    async def fake_download(*a, **k):
+        return io.BytesIO(b"img")
+
+    hashes = iter(["5c3a9e17b2d4f860", "0123456789abcdef", "fedcba9876543210", "13579bdf02468ace"] * 3)
+
+    async def fake_analyze(data):
+        # у каждого фото свой отпечаток (в очереди могут ждать и другие фото)
+        return next(hashes), "", True, ""
+
+    monkeypatch.setattr(services.bot, "download", fake_download)
+    monkeypatch.setattr(services, "analyze_media", fake_analyze)
+    monkeypatch.setattr(services, "photo_detector_available", lambda: False)
+    pid = await _new(9508, "👩 кто знает девушку на фото у школы", photo="ph_z")
+    await route_new_post(pid, photo_checked=False)
+    assert await _status(pid) == "moderation"
+
+    async def ok_check(data):
+        return True, False, None, 0.0
+
+    monkeypatch.setattr(services, "photo_detector_available", lambda: True)
+    monkeypatch.setattr(services, "check_photo_nsfw_ex", ok_check)
+    assert await recheck_photo_waiting_posts() >= 1
+    async with aiosqlite.connect(DB_NAME) as db:
+        r = await (await db.execute("SELECT ai_reason, auto_status FROM posts WHERE id=?", (pid,))).fetchone()
+    assert await _status(pid) == "approved", r
+    assert await recheck_photo_waiting_posts() == 0
+
+
+async def test_unchecked_photo_is_not_treated_as_checked(app_ready, fake, full, monkeypatch):
+    """Если NudeNet в момент проверки не ответил, фото не считается проверенным."""
+    from app import services
+    from app.services import route_new_post
+
+    async def fake_download(*a, **k):
+        return io.BytesIO(b"img")
+
+    async def fake_analyze(data):
+        return "93e1c07a5f2b6d48", "", True, ""
+
+    async def not_checked(data):
+        return False, False, None, 0.0
+
+    monkeypatch.setattr(services.bot, "download", fake_download)
+    monkeypatch.setattr(services, "analyze_media", fake_analyze)
+    monkeypatch.setattr(services, "photo_detector_available", lambda: True)
+    monkeypatch.setattr(services, "check_photo_nsfw_ex", not_checked)
+    pid = await _new(9509, "👩 кто знает девушку с фото на остановке", photo="ph_w")
+    await route_new_post(pid, photo_checked=False)
+    assert await _status(pid) == "moderation"

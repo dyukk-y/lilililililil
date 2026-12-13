@@ -41,7 +41,7 @@ from app.keyboards import (
     intro_comment_keyboard, disabled_moderation_keyboard,
 )
 from app.scheduler import pick_schedule_slot, rebalance_daily_queue
-from app.moderation_photo import check_photo_nsfw, photo_detector_available
+from app.moderation_photo import check_photo_nsfw, check_photo_nsfw_ex, photo_detector_available
 from app.utils import CAPTION_LIMIT, TEXT_LIMIT, h, shorten
 from app.tg_ui import SUCCESS, btn, send_with_effect, tg_time
 
@@ -712,14 +712,18 @@ async def route_new_post(post_id: int, photo_checked: bool = False, recheck: boo
             detector_ok = await asyncio.to_thread(photo_detector_available)
             if not detector_ok:
                 media_ok = False
-                media_reason = "локальный анализатор фото недоступен"
+                media_reason = "локальный " + PHOTO_WAIT_MARK
                 media_unverifiable = True
             elif not photo_checked:
                 # Если фото уже проверено при приёме поста (handlers/posting.py),
                 # повторно гонять NudeNet не нужно. Иначе проверяем уже
                 # скачанные байты, а не скачиваем файл ещё раз.
-                is_explicit, nsfw_class, nsfw_score = await check_photo_nsfw(media_bytes)
-                if is_explicit:
+                checked, is_explicit, nsfw_class, nsfw_score = await check_photo_nsfw_ex(media_bytes)
+                if not checked:
+                    media_ok = False
+                    media_reason = "локальный " + PHOTO_WAIT_MARK
+                    media_unverifiable = True
+                elif is_explicit:
                     media_ok = False
                     media_reason = f"обнаружен потенциально запрещённый контент ({nsfw_class}, {nsfw_score:.2f})"
                     media_reject = "На фото запрещённый контент."
@@ -931,17 +935,23 @@ async def moderation_expiry_loop() -> None:
 
 
 # ================== NSFW-ПРОВЕРКА ФОТО ==================
-async def screen_photo(photo_file_id: str) -> Tuple[bool, Optional[str], float]:
+async def screen_photo_ex(photo_file_id: str) -> Tuple[bool, bool, Optional[str], float]:
     """Скачивает фото по file_id и прогоняет через NudeNet.
-    Возвращает (is_explicit, class_name, score) — см. app/moderation_photo.py."""
+    (проверено, is_explicit, class_name, score); проверено=False — фото
+    проверить не удалось (тогда его проверит route_new_post)."""
     try:
         buf = await bot.download(photo_file_id)
         image_bytes = buf.read()
     except Exception:
         logger.exception(f"Не удалось скачать фото {photo_file_id} для NSFW-проверки")
-        return False, None, 0.0
+        return False, False, None, 0.0
+    return await check_photo_nsfw_ex(image_bytes)
 
-    return await check_photo_nsfw(image_bytes)
+
+async def screen_photo(photo_file_id: str) -> Tuple[bool, Optional[str], float]:
+    """(is_explicit, class_name, score) — см. app/moderation_photo.py."""
+    _, explicit, cls, score = await screen_photo_ex(photo_file_id)
+    return explicit, cls, score
 
 
 # ================== ПРИОРИТЕТНОЕ УСКОРЕНИЕ ПРОВЕРКИ (Telegram Stars) ==================
@@ -1123,7 +1133,7 @@ async def resubmit_post(original_post_id: int, user_id: int) -> Optional[int]:
     new_id = await create_post(user_id, text, photo)
     await log("resubmit", f"post #{original_post_id} resubmitted as #{new_id} by {user_id}")
     try:
-        await route_new_post(new_id, photo_checked=bool(photo))
+        await route_new_post(new_id)  # фото проверит сам конвейер
     except Exception:
         logger.exception("Не удалось маршрутизировать повторно отправленный пост #%s", new_id)
     return new_id
@@ -1521,6 +1531,53 @@ _TIME_BOUND = re.compile(
     r"сентября|октября|ноября|декабря)|смен[уаы]\b",
     re.I,
 )
+
+
+PHOTO_WAIT_MARK = "анализатор фото недоступен"
+
+
+async def recheck_photo_waiting_posts(limit: int = 50) -> int:
+    """Фото-посты, ушедшие людям только потому, что NudeNet был недоступен,
+    после его восстановления проверяются заново автоматически. Возвращает
+    число перепроверенных постов."""
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = await db.execute(
+            "SELECT id, message_id_moderators, chat_id_moderators FROM posts "
+            "WHERE status='moderation' AND photo IS NOT NULL AND photo<>'' "
+            "AND ai_reason LIKE ? ORDER BY id LIMIT ?",
+            (f"%{PHOTO_WAIT_MARK}%", limit),
+        )
+        rows = await cur.fetchall()
+    done = 0
+    for post_id, old_msg, old_chat in rows:
+        try:
+            await route_new_post(post_id)
+        except Exception:
+            logger.exception("Перепроверка фото-поста #%s не удалась", post_id)
+            continue
+        done += 1
+        post = await get_post_by_id(post_id)
+        status = post[5] if post else None
+        async with aiosqlite.connect(DB_NAME) as db:
+            cur = await db.execute("SELECT message_id_moderators FROM posts WHERE id=?", (post_id,))
+            row = await cur.fetchone()
+        new_msg = row[0] if row else None
+        if old_msg and old_chat and new_msg != old_msg:
+            # Пост ушёл новой карточкой или решён автоматически — старую
+            # карточку убираем, чтобы модераторы не решали его второй раз.
+            try:
+                await bot.delete_message(chat_id=old_chat, message_id=old_msg)
+            except Exception:
+                try:
+                    await bot.edit_message_reply_markup(
+                        chat_id=old_chat, message_id=old_msg,
+                        reply_markup=disabled_moderation_keyboard(post_id, status or "moderation"))
+                except Exception:
+                    pass
+        elif status in ("approved", "publishing", "published", "rejected"):
+            await _disable_moderator_card(post_id, status)
+        await log("photo_recheck", f"post #{post_id}: после восстановления NudeNet → {status}")
+    return done
 
 
 async def recheck_auto_rejected(days: int = 7) -> dict:

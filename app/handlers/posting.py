@@ -210,10 +210,11 @@ async def _preview_send(cb: CallbackQuery, state: FSMContext):
     if await _limit_reached(user_id):
         return await cb.message.answer(_limit_text(), reply_markup=menu_btn())
 
+    photo_checked = False
     if photo:
         checking_msg = await cb.message.answer("🔎 Секунду, проверяю фото…")
         try:
-            is_explicit, nsfw_class, nsfw_score = await screen_photo(photo)
+            photo_checked, is_explicit, nsfw_class, nsfw_score = await screen_photo_ex(photo)
         finally:
             try:
                 await checking_msg.delete()
@@ -234,7 +235,7 @@ async def _preview_send(cb: CallbackQuery, state: FSMContext):
     # Сначала решение автопилота, потом сообщение автору: при отказе автор
     # получает только сообщение об отказе (его отправляет reject_post), а не
     # «отправлен» и сразу «отклонён».
-    await _route_safely(post_id, photo_checked=bool(photo))
+    await _route_safely(post_id, photo_checked=photo_checked)
     post = await get_post_by_id(post_id)
     status = post[5] if post else "moderation"
     if status in ("moderation", "approved"):

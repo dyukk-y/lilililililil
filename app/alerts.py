@@ -220,8 +220,8 @@ class HealthMonitor:
         if after >= limit * MEMORY_WARN_RATIO:
             await notify_admins(
                 f"🧠 <b>Мало памяти</b>: {after:.0f} из {limit:.0f} МБ даже после очистки. "
-                "Бот работает; если сообщение повторяется — уменьшите "
-                "<code>NUDENET_IDLE_UNLOAD_SECONDS</code> или отключите NudeNet.",
+                "Бот работает (проверка фото загрузится снова сама). Если сообщение "
+                "повторяется — нужен тариф с большей памятью.",
                 key="memory", cooldown=3 * 3600,
             )
 

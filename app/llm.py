@@ -191,6 +191,32 @@ _EXAMPLES_TTL = 6 * 3600
 _examples: dict = {"at": 0.0, "prompt": "", "ok": 0, "bad": 0}
 
 
+def _channel_sample(n_people: int = 40) -> list[str]:
+    """Подборка реальных постов канала для промпта: все «не о людях»
+    (каток, смены, посоветуйте, животные…) и равномерная выборка остальных."""
+    from app.channel_examples import CHANNEL_POSTS
+    topic = re.compile(r"каток|катк|горк|парк|смен|лагер|олимпи|кино|дк\b|щенк|кош|котен|посоветуйте|"
+                       r"подскажите|где можно|где в|репетитор|ресниц|жиль|секци|рукопаш|карате", re.I)
+    other = [t for t, _ in CHANNEL_POSTS if topic.search(t)][:25]
+    people = [(t + (" [фото]" if ph else "")) for t, ph in CHANNEL_POSTS if not topic.search(t)]
+    step = max(1, len(people) // n_people)
+    return people[::step][:n_people] + other
+
+
+_CHANNEL_BLOCK = ""
+
+
+def channel_block() -> str:
+    """Статичный блок с реальными постами канала (одинаковый в каждом
+    запросе — дешевле за счёт кэша DeepSeek)."""
+    global _CHANNEL_BLOCK
+    if not _CHANNEL_BLOCK:
+        _CHANNEL_BLOCK = ("РЕАЛЬНЫЕ ПОСТЫ, КОТОРЫЕ ВЫШЛИ В ЭТОМ КАНАЛЕ (имена заменены на «Имя», "
+                          "@username на «@ник»). Посты такого вида ВСЕГДА одобряй:\n"
+                          + "\n".join(f"- {t}" for t in _channel_sample()))
+    return _CHANNEL_BLOCK
+
+
 async def _examples_block(force: bool = False) -> str:
     if not force and time.monotonic() - _examples["at"] < _EXAMPLES_TTL and _examples["at"]:
         return _examples["prompt"]
@@ -226,7 +252,7 @@ async def moderate(text: str, ocr_text: str = "", has_photo: bool = False) -> Op
         user += ("\n\n(К посту приложено фото — его проверяют отдельно. Короткая подпись к фото "
                  "вроде «кто это?» — это нормально.)")
     examples = await _examples_block()
-    system = SYSTEM_PROMPT + ("\n\n" + examples if examples else "")
+    system = SYSTEM_PROMPT + "\n\n" + channel_block() + ("\n\n" + examples if examples else "")
     content = await _chat([{"role": "system", "content": system},
                            {"role": "user", "content": user}])
     result = _parse(content) if content else None

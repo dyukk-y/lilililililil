@@ -167,9 +167,10 @@ async def notify_admins_outcome(post_id: int, status: str, reason: Optional[str]
             kb = InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text=button_text, callback_data=callback_data),
                  btn("📋 ID автора", copy=user_id)],
-                [InlineKeyboardButton(text="🤖 ИИ ошибся", callback_data=f"ai_error_{post_id}")],
             ] + ([[btn("✅ Всё-таки опубликовать", f"force_pub_{post_id}", style=SUCCESS)]]
-                 if status == "rejected" else []))
+                 if status == "rejected"
+                 # «ИИ ошибся» = «зря опубликовано» — только под опубликованными.
+                 else [[InlineKeyboardButton(text="🤖 ИИ ошибся", callback_data=f"ai_error_{post_id}")]]))
             topic_id = get_setting("ADMINS_TOPIC_ID") or None
 
             try:

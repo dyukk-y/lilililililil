@@ -378,10 +378,9 @@ async def _force_publish(post_id: int, admin_id: int) -> tuple[bool, str]:
     ok, err = await publish_post(post_id, admin_id)
     if not ok:
         return False, f"⚠️ Не удалось опубликовать: {err}. Пост вернулся в очередь."
-    try:
-        await mark_ai_error(post_id, admin_id)
-    except Exception:
-        pass
+    # Пост опубликован админом (moderator_id > 0) — для обучения это пример
+    # «одобрено». Отметку «ИИ ошибся» НЕ ставим: она означает «зря
+    # опубликовано» и учила бы модель отклонять такие посты.
     return True, f"✅ Пост #{post_id} опубликован"
 
 

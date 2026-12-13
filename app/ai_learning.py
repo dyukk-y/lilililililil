@@ -131,7 +131,12 @@ async def _load_samples() -> list[tuple[str, str]]:
     """
     async with aiosqlite.connect(DB_NAME) as db:
         cur = await db.execute(query, (MAX_SAMPLES,))
-        return [(row[0], row[1]) for row in await cur.fetchall()]
+        samples = [(row[0], row[1]) for row in await cur.fetchall()]
+    # Реальные посты канала — база «нормы»: модель с первого дня знает, как
+    # выглядят нормальные посты, и не считает их подозрительными.
+    from app.channel_examples import CHANNEL_POSTS
+    samples.extend((text, "ok") for text, _ in CHANNEL_POSTS)
+    return samples
 
 
 async def retrain() -> NaiveBayesModel:

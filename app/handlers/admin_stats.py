@@ -41,8 +41,7 @@ async def ai_check(msg: Message):
     v_ok, v_info = await llm.detect_vision() if ok else (False, "не проверялось")
     await llm._examples_block(force=True)
     ex_ok, ex_bad = llm.examples_stats()
-    photo_line = (f"✅ Фото: {h(v_info)} — ИИ проверяет и сами фото\n" if v_ok
-                  else f"ℹ️ Фото: {h(v_info)} — проверяют NudeNet и текст на фото\n")
+    photo_line = (await llm.photo_status_line(v_ok, v_info)) + "\n"
     await msg.bot.edit_message_text(
         chat_id=msg.chat.id, message_id=wait.message_id,
         text=f"{'✅' if ok else '❌'} <b>ИИ-модератор:</b> {h(info)}\n\n"

@@ -419,7 +419,7 @@ async def force_publish_command(msg: Message):
 
 
 def _recheck_report(days: int, r: dict) -> str:
-    if not r["total"]:
+    if not r["total"] and not r.get("stale"):
         return f"♻️ За {days} дн. автоматически отклонённых постов нет."
     lines = [f"♻️ <b>Перепроверка за {days} дн.</b>\n",
              f"<blockquote>Проверено · <b>{r['total']}</b>\n"
@@ -430,6 +430,8 @@ def _recheck_report(days: int, r: dict) -> str:
         lines.append("Опубликованы: " + ", ".join(f"#{i}" for i in r["ids_published"][:40]))
     if r["ids_manual"]:
         lines.append("У модераторов: " + ", ".join(f"#{i}" for i in r["ids_manual"][:40]))
+    if r.get("stale"):
+        lines.append(f"⏳ Не возвращены как устаревшие (вопрос про конкретный день старше суток): {r['stale']}")
     lines.append("\n<i>Авторы опубликованных постов получат уведомление. Повторно отклонённым "
                  "ничего не придёт; если не согласны — /publish номер.</i>")
     return "\n".join(lines)

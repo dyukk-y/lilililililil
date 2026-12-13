@@ -218,7 +218,7 @@ async def test_ai_command_matches_startup_report(app_ready, fake, ai, monkeypatc
     monkeypatch.setattr(llm, "ping", fake_ping)
     ai["vision"] = "зелёный"
     await app_ready.feed_update(bot, H.message_update(ADMIN_ID, "/ai"))
-    assert "✅ Фото: видит фото" in fake.of("EditMessageText")[-1].text
+    assert "✅ Фото: ИИ видит фото" in fake.of("EditMessageText")[-1].text
     ai["vision"] = '{"verdict": "ok", "reason": ""}'
     await app_ready.feed_update(bot, H.message_update(ADMIN_ID, "/ai"))
     assert "не видит" in fake.of("EditMessageText")[-1].text
@@ -392,3 +392,13 @@ async def test_ai_prompt_is_calibrated_by_channel_posts(app_ready, fake, ai):
     assert "этот лох опять всех достал → оскорбление" in system
     ok, bad = llm.examples_stats()
     assert ok >= 1 and bad >= 1
+
+
+async def test_photo_status_line_is_honest(monkeypatch):
+    from app import llm, moderation_photo
+    monkeypatch.setattr(moderation_photo, "photo_detector_available", lambda: False)
+    line = await llm.photo_status_line(False, "модель не принимает фото")
+    assert "Фото проверить некому" in line and "ждать модераторов" in line
+    monkeypatch.setattr(moderation_photo, "photo_detector_available", lambda: True)
+    assert "NudeNet" in await llm.photo_status_line(False, "модель не принимает фото")
+    assert "ИИ видит фото" in await llm.photo_status_line(True, "видит фото")

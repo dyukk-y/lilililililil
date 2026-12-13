@@ -86,6 +86,8 @@ async def complete_priority_boost(msg: Message, post_id: int) -> None:
         return
 
     deadline = await start_priority(post_id, msg.from_user.id, charge_id, payment.total_amount)
+    if (await get_post_by_id(post_id))[5] == "rejected":
+        return  # снят как повтор — отказ и возврат звёзд автор уже получил
     if deadline is None:
         return await msg.answer(await _instant_text(post_id, "⚡ <b>Оплата получена — пост уже в канале!</b>"),
                                 parse_mode="HTML", reply_markup=menu_btn())
@@ -188,6 +190,8 @@ async def _do_resubmit(msg: Message, user_id: int, post_id: int, charge_id: str 
         new_id, user_id, charge_id, amount,
         header=None if charge_id else "👑 <b>VIP: повторная отправка, приоритетная проверка</b>",
     )
+    if (await get_post_by_id(new_id))[5] == "rejected":
+        return  # снят как повтор — автор уже получил отказ
     if deadline is None:
         return await msg.answer(
             await _instant_text(new_id, f"🔁 <b>Пост отправлен снова как #{new_id} и уже опубликован!</b>"),

@@ -269,6 +269,20 @@ async def publish_post(post_id: int, moderator_id: int = 0) -> Tuple[bool, str]:
         return False, "already_processed"
     if status not in ("moderation", "approved"):
         return False, "already_processed"
+    if not moderator_id:
+        # Последняя проверка повторов — в момент выхода. Пока пост ждал в
+        # очереди или у модераторов, такой же мог уже выйти. Ручная
+        # публикация админом (moderator_id > 0) — его решение, не трогаем.
+        from app.auth import is_admin
+        from app.duplicates import find_today_duplicate, reason_text
+        if not is_admin(post[1]):
+            dup = await find_today_duplicate(post[2], has_photo=bool(post[3]), exclude_post_id=post_id,
+                                             published_only=True)
+            if dup:
+                await log("duplicate_today", f"post #{post_id}: снят с публикации — {dup[2]} (#{dup[0]})")
+                await reject_post(post_id, moderator_id=None, reason=reason_text(dup[2]))
+                await refund_pending_boosts(post_id, "такой же пост вышел раньше, пока этот ждал в очереди")
+                return False, "duplicate"
     if not await claim_post_for_publishing(post_id, moderator_id):
         return False, "already_processed"
     _, user_id, text, photo, _, _ = post
@@ -971,11 +985,30 @@ async def start_priority(post_id: int, user_id: int, charge_id: Optional[str] = 
         if ok:
             await log("priority_instant", f"post #{post_id}: ускорен и сразу опубликован")
             return None
+        if why == "duplicate":
+            # Снят как повтор: автор уже получил отказ и возврат звёзд.
+            return datetime.now(TIMEZONE)
         logger.warning("Мгновенная публикация ускоренного поста #%s не удалась: %s", post_id, why)
     if header is None:
         header = "👑 <b>VIP: приоритетная проверка</b>" if charge_id is None else None
     await apply_priority_boost(post_id, user_id, header=header)
     return deadline
+
+
+async def refund_pending_boosts(post_id: int, why: str) -> None:
+    """Возвращает звёзды за ускорение поста, который бот снял не по вине
+    автора (например, такой же пост вышел раньше, пока этот ждал очереди)."""
+    from app.database import claim_priority_boost, get_pending_priority_boosts
+    for boost_id, b_post, user_id, charge_id, amount, *_ in await get_pending_priority_boosts():
+        if b_post != post_id or not charge_id:
+            continue
+        if not await claim_priority_boost(boost_id, "refunded"):
+            continue
+        if await refund_stars(user_id, charge_id, amount or 0, post_id, why):
+            try:
+                await bot.send_message(user_id, f"💸 {amount} ⭐ за ускорение поста #{post_id} возвращены: {why}.")
+            except Exception:
+                pass
 
 
 async def refund_stars(user_id: int, charge_id: str, amount: int, post_id: Optional[int], why: str) -> bool:
@@ -1482,14 +1515,36 @@ async def deletion_expiry_loop() -> None:
         await asyncio.sleep(300)
 
 
+_TIME_BOUND = re.compile(
+    r"сегодня|завтра|вчера|сейчас|только что|утром|вечером|ночью|днём|днем|\bщас\b|"
+    r"\d{1,2}[:.]\d{2}|\d{1,2}\s*(?:числа|января|февраля|марта|апреля|мая|июня|июля|августа|"
+    r"сентября|октября|ноября|декабря)|смен[уаы]\b",
+    re.I,
+)
+
+
 async def recheck_auto_rejected(days: int = 7) -> dict:
     """Заново прогоняет автоматически отклонённые посты через текущую
     модерацию. Прошедшие публикуются (автор получит «опубликован»),
     сомнительные уходят людям, снова отклонённые остаются отклонёнными —
     без повторного уведомления автора."""
     from app.database import get_auto_rejected_posts, reopen_rejected_post
-    result = {"total": 0, "published": 0, "manual": 0, "rejected": 0, "ids_published": [], "ids_manual": []}
+    result = {"total": 0, "published": 0, "manual": 0, "rejected": 0, "stale": 0,
+              "ids_published": [], "ids_manual": []}
+    now = datetime.now(TIMEZONE).replace(tzinfo=None)
     for post_id in await get_auto_rejected_posts(days):
+        post = await get_post_by_id(post_id)
+        if not post:
+            continue
+        # «Работает ли сегодня каток?» недельной давности публиковать нельзя:
+        # вопрос про конкретный день старше суток остаётся отклонённым.
+        try:
+            age = now - datetime.fromisoformat(post[4])
+        except (TypeError, ValueError):
+            age = timedelta(0)
+        if age > timedelta(hours=24) and _TIME_BOUND.search(post[2] or ""):
+            result["stale"] += 1
+            continue
         if not await reopen_rejected_post(post_id):
             continue
         result["total"] += 1

@@ -99,6 +99,12 @@ def enabled() -> bool:
 
 
 def _parse(content: str) -> Optional[tuple[str, str]]:
+    full = _parse_full(content)
+    return full[:2] if full else None
+
+
+def _parse_full(content: str) -> Optional[tuple[str, str, str]]:
+    """(вердикт, причина, код правила)."""
     m = re.search(r"\{.*\}", content or "", re.S)
     if not m:
         return None
@@ -110,13 +116,12 @@ def _parse(content: str) -> Optional[tuple[str, str]]:
     if verdict not in ("ok", "reject", "unsure"):
         return None
     reason = str(data.get("reason") or "").strip()[:300]
-    if verdict == "reject":
-        rule = str(data.get("rule") or "").strip().lower()
-        if rule not in REJECT_RULES:
-            # Отказ без явного правила — не отказ: пусть решает человек.
-            logger.info("ИИ отклонил без правила (%r): %s — отправлено человеку", rule, reason)
-            return "unsure", reason
-    return verdict, reason
+    rule = str(data.get("rule") or "").strip().lower()
+    if verdict == "reject" and rule not in REJECT_RULES:
+        # Отказ без явного правила — не отказ: пусть решает человек.
+        logger.info("ИИ отклонил без правила (%r): %s — отправлено человеку", rule, reason)
+        return "unsure", reason, rule
+    return verdict, reason, rule
 
 
 def vision_model() -> Optional[str]:
@@ -262,10 +267,19 @@ async def moderate(text: str, ocr_text: str = "", has_photo: bool = False,
     system = SYSTEM_PROMPT + "\n\n" + channel_block() + ("\n\n" + examples if examples else "")
     content = await _chat([{"role": "system", "content": system},
                            {"role": "user", "content": user}])
-    result = _parse(content) if content else None
-    if content and not result:
+    full = _parse_full(content) if content else None
+    if content and not full:
         logger.warning("Не удалось разобрать ответ ИИ: %r", content[:300])
-    return result
+        return None
+    if not full:
+        return None
+    verdict, reason, rule = full
+    if verdict == "reject" and rule == "duplicate" and (has_photo or not today):
+        # ИИ не видит фото: одинаковая подпись к фото — разные люди. А без
+        # списка сегодняшних постов «повтор» — догадка.
+        logger.info("ИИ счёл повтором пост с фото/без списка — не засчитано: %s", reason)
+        return "ok", ""
+    return verdict, reason
 
 
 def _shrink_jpeg(data: bytes, side: int = 768) -> bytes:
@@ -379,8 +393,21 @@ async def startup_check() -> Optional[str]:
         return f"❌ <b>ИИ-модератор не отвечает:</b> {info}. Посты проверяются по правилам."
     lines = [f"✅ <b>ИИ-модератор DeepSeek</b> {info}."]
     v_ok, v_info = await detect_vision()
-    if v_ok:
-        lines.append(f"✅ Фото: {v_info} — ИИ проверяет и сами фото.")
-    else:
-        lines.append(f"ℹ️ Фото: {v_info} — фото проверяются NudeNet и по тексту на фото.")
+    lines.append(await photo_status_line(v_ok, v_info))
     return "\n".join(lines)
+
+
+async def photo_status_line(v_ok: bool, v_info: str) -> str:
+    """Честная строка о проверке фото: кто их реально проверяет."""
+    from app.moderation_photo import photo_detector_available
+    try:
+        nudenet = await asyncio.to_thread(photo_detector_available)
+    except Exception:
+        nudenet = False
+    if v_ok:
+        return f"✅ Фото: ИИ {v_info}" + (" + NudeNet." if nudenet else ".")
+    if nudenet:
+        return f"✅ Фото: проверяет NudeNet (обнажёнка) + текст на фото. ИИ: {v_info}."
+    return (f"⚠️ <b>Фото проверить некому</b>: NudeNet не загрузился, ИИ: {v_info}. "
+            "Посты с фото будут ждать модераторов. Проверьте, что на Bothost хватает памяти "
+            "(NudeNet нужно ~300 МБ) и установлен пакет nudenet.")

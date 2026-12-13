@@ -242,7 +242,9 @@ async def _preview_send(cb: CallbackQuery, state: FSMContext):
             if not get_setting("NOTIFY_AUTHOR_ON_PUBLISH"):
                 await cb.message.answer(f"👑 <b>Пост #{post_id} прошёл проверку и уже опубликован!</b>",
                                         parse_mode='HTML', reply_markup=menu_btn())
-        else:
+        elif (await get_post_by_id(post_id))[5] in ("moderation", "approved"):
+            # (если пост сняли как повтор при VIP-публикации — автору уже
+            # пришёл отказ, «отправлен» не пишем)
             await _notify_submitted(cb.message, post_id, vip=vip, approved=(status == "approved"))
     await log("new_post", f"{'photo' if photo else 'text'} post #{post_id} from user {user_id}")
 

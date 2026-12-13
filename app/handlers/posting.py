@@ -14,7 +14,7 @@ from app.validators import *
 from app.services import *
 from aiogram.filters import StateFilter
 from app.utils import h, main_menu_text, edit_text_or_caption
-from app.tg_ui import react
+from app.tg_ui import btn, react
 from app.monetization import plural, queue_wait_text
 from app.autoban import register_violation
 from app.emoji_rules import add_person_emoji, find_person_emoji, missing_emoji_message, starts_with_person_emoji
@@ -403,6 +403,26 @@ async def _passes_auto_checks(msg: Message, state: FSMContext, text: str, has_ph
         await register_violation(msg.bot, uid, "duplicate")
         await state.clear()
         return None
+
+    if not _is_admin(uid):
+        from app.duplicates import find_today_duplicate
+        dup = await find_today_duplicate(text, has_photo=has_photo)
+        if dup:
+            orig_id, channel_msg, what = dup
+            link = await channel_post_link(channel_msg) if channel_msg else None
+            await msg.answer(
+                "🔁 <b>Такой пост сегодня уже был</b>\n\n"
+                f"<blockquote>{h(what[:1].upper() + what[1:])}</blockquote>\n"
+                + ("Загляните в комментарии к нему — возможно, там уже ответили.\n" if link
+                   else "Он уже стоит в очереди на публикацию.\n")
+                + "<i>Завтра можно отправить снова.</i>",
+                parse_mode='HTML',
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=(
+                    [[btn("↗ Открыть пост", url=link)]] if link else []) + [[btn("🏠 Меню", "menu")]]),
+            )
+            await log("auto_reject_duplicate_today", f"user {uid}: {what} (пост #{orig_id})")
+            await state.clear()
+            return None
 
     return text
 

@@ -61,7 +61,10 @@ SYSTEM_PROMPT = """Ты — модератор анонимного Telegram-к�
 - ads — автор рекламирует СВОЙ товар или услугу: «продаю…», «делаю маникюр, пишите»,
   ссылки на магазины и каналы. Просьба посоветовать мастера, отдать или найти
   животное, вопрос «кто продаёт…?» — это НЕ реклама;
-- spam — бессмысленный набор символов.
+- spam — бессмысленный набор символов;
+- duplicate — сегодня в канале уже был пост С ТЕМ ЖЕ ВОПРОСОМ или О ТОМ ЖЕ ЧЕЛОВЕКЕ
+  (список сегодняшних постов — в сообщении). Разные люди или разные вопросы — не повтор;
+  подписи к фото вроде «расскажите о ней» — не повтор (на фото могут быть разные люди).
 
 Если сомневаешься — ok. unsure — только если пост очень похож на нарушение.
 
@@ -84,7 +87,7 @@ VISION_PROMPT = """Ты — модератор фото для анонимно�
 
 # Отказ засчитывается, только если ИИ назвал одно из этих правил. Отказ «по
 # собственному мнению» (без кода правила) не принимается — пост идёт дальше.
-REJECT_RULES = {"insult", "sexual", "minor", "drugs", "pitbike", "private", "ads", "spam", "gore"}
+REJECT_RULES = {"insult", "sexual", "minor", "drugs", "pitbike", "private", "ads", "spam", "gore", "duplicate"}
 
 
 def is_configured() -> bool:
@@ -241,7 +244,8 @@ def examples_stats() -> tuple[int, int]:
     return _examples["ok"], _examples["bad"]
 
 
-async def moderate(text: str, ocr_text: str = "", has_photo: bool = False) -> Optional[tuple[str, str]]:
+async def moderate(text: str, ocr_text: str = "", has_photo: bool = False,
+                   today: Optional[list[str]] = None) -> Optional[tuple[str, str]]:
     """('ok'|'reject'|'unsure', причина) или None, если ИИ выключен/недоступен."""
     if not enabled():
         return None
@@ -251,6 +255,9 @@ async def moderate(text: str, ocr_text: str = "", has_photo: bool = False) -> Op
     if has_photo:
         user += ("\n\n(К посту приложено фото — его проверяют отдельно. Короткая подпись к фото "
                  "вроде «кто это?» — это нормально.)")
+    if today:
+        user += ("\n\nСЕГОДНЯ В КАНАЛЕ УЖЕ БЫЛИ (для правила duplicate):\n"
+                 + "\n".join(f"- {' '.join(t.split())[:150]}" for t in today[-30:]))
     examples = await _examples_block()
     system = SYSTEM_PROMPT + "\n\n" + channel_block() + ("\n\n" + examples if examples else "")
     content = await _chat([{"role": "system", "content": system},

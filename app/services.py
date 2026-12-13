@@ -655,6 +655,16 @@ async def route_new_post(post_id: int, photo_checked: bool = False, recheck: boo
     if not post:
         return
     _, user_id, text, photo, _, _ = post
+
+    # Повтор за сегодня (каток, тот же человек, тот же текст) — сразу отказ.
+    from app.auth import is_admin
+    from app.duplicates import find_today_duplicate, reason_text
+    if not is_admin(user_id):
+        dup = await find_today_duplicate(text, has_photo=bool(photo), exclude_post_id=post_id)
+        if dup:
+            await log("duplicate_today", f"post #{post_id}: {dup[2]} (уже есть #{dup[0]})")
+            await reject_post(post_id, moderator_id=None, reason=reason_text(dup[2]), silent=recheck)
+            return
     has_trigger = await has_auto_approve_trigger(text)
     trust = await get_user_trust_score(user_id)
     media_ok = True
@@ -753,7 +763,10 @@ async def route_new_post(post_id: int, photo_checked: bool = False, recheck: boo
             # подключён). Он видит текст и распознанный текст с фото.
             # Сбой ИИ = None, тогда остаётся решение правил.
             from app import llm
-            ai = await llm.moderate(text, ocr_text, has_photo=bool(photo))
+            from app.duplicates import today_posts
+            today = ([t for _, t, _, _ in await today_posts(post_id)]
+                     if get_setting("DUPLICATE_TODAY") else None)
+            ai = await llm.moderate(text, ocr_text, has_photo=bool(photo), today=today)
             if ai:
                 ai_verdict, ai_reason = ai
                 await log("llm", f"post #{post_id}: {ai_verdict} — {ai_reason}")

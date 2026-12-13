@@ -157,6 +157,10 @@ DUPLICATE_SIMILARITY_THRESHOLD = _optional_float("DUPLICATE_SIMILARITY_THRESHOLD
 # один и тот же пользователь может повторно спросить о человеке через 2–3 дня.
 DUPLICATE_LOOKBACK_HOURS = _optional_int("DUPLICATE_LOOKBACK_HOURS", 72)
 PHOTO_DUPLICATE_LOOKBACK_HOURS = _optional_int("PHOTO_DUPLICATE_LOOKBACK_HOURS", 72)
+# Повтор за сегодня: тот же вопрос о посёлке (каток, горка…), тот же человек
+# или почти тот же текст уже есть в канале/очереди сегодня — пост отклоняется.
+DUPLICATE_TODAY = int(os.getenv("DUPLICATE_TODAY", "true").strip().lower() in ("1", "true", "yes", "on"))
+DUPLICATE_TODAY_SIMILARITY = _optional_float("DUPLICATE_TODAY_SIMILARITY", 0.8)
 
 # ================== РЕЗЕРВНОЕ КОПИРОВАНИЕ БД ==================
 BACKUP_DIR = in_data_dir(os.getenv("BACKUP_DIR"), "backups")

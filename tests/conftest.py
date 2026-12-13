@@ -31,6 +31,7 @@ os.environ.update({
     "DONATION_TOPIC_ID": "0",
     # Старые тесты проверяют ручной конвейер; полный автопилот — в test_full_autopilot.py.
     "AUTOPILOT_FULL": "false",
+    "DUPLICATE_TODAY": "false",
 })
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
